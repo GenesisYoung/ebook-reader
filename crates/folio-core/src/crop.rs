@@ -234,6 +234,88 @@ pub fn book_boxes(samples: &[(usize, CropBox)]) -> (Option<CropBox>, Option<Crop
 
 /// Synthetic test-image generator shared with the macOS implementation
 /// (documented in shared/fixtures/README.md).
+/// Part of the crop box grabbed in the manual-crop editor (spec 2.3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handle {
+    Move,
+    N,
+    S,
+    E,
+    W,
+    NE,
+    NW,
+    SE,
+    SW,
+}
+
+/// Smallest manual crop box, as a fraction of the page in each direction.
+pub const MIN_MANUAL: f64 = 0.1;
+
+/// Which handle is under normalized point `(x, y)`; `tol` is the grab
+/// distance in normalized units (per axis). Corners win over edges, edges
+/// over the interior. `None` outside the box.
+pub fn hit_handle(b: CropBox, x: f64, y: f64, tol: (f64, f64)) -> Option<Handle> {
+    let (l, t, r, bt) = (b.x, b.y, b.x + b.w, b.y + b.h);
+    let near = |v: f64, e: f64, tl: f64| (v - e).abs() <= tl;
+    let in_x = x >= l - tol.0 && x <= r + tol.0;
+    let in_y = y >= t - tol.1 && y <= bt + tol.1;
+    if !(in_x && in_y) {
+        return None;
+    }
+    let (nl, nr) = (near(x, l, tol.0), near(x, r, tol.0));
+    let (nt, nb) = (near(y, t, tol.1), near(y, bt, tol.1));
+    Some(match (nl, nr, nt, nb) {
+        (true, _, true, _) => Handle::NW,
+        (_, true, true, _) => Handle::NE,
+        (true, _, _, true) => Handle::SW,
+        (_, true, _, true) => Handle::SE,
+        (true, _, _, _) => Handle::W,
+        (_, true, _, _) => Handle::E,
+        (_, _, true, _) => Handle::N,
+        (_, _, _, true) => Handle::S,
+        _ => Handle::Move,
+    })
+}
+
+/// Apply a drag of `(dx, dy)` (normalized) on `h` to the box `start`.
+/// The result stays inside the page and at least [`MIN_MANUAL`] in size;
+/// a moved box keeps its size.
+pub fn drag(start: CropBox, h: Handle, dx: f64, dy: f64) -> CropBox {
+    let (mut l, mut t, mut r, mut b) = (start.x, start.y, start.x + start.w, start.y + start.h);
+    if h == Handle::Move {
+        let nx = (l + dx).clamp(0.0, 1.0 - start.w);
+        let ny = (t + dy).clamp(0.0, 1.0 - start.h);
+        return CropBox {
+            x: nx,
+            y: ny,
+            w: start.w,
+            h: start.h,
+        };
+    }
+    let west = matches!(h, Handle::W | Handle::NW | Handle::SW);
+    let east = matches!(h, Handle::E | Handle::NE | Handle::SE);
+    let north = matches!(h, Handle::N | Handle::NE | Handle::NW);
+    let south = matches!(h, Handle::S | Handle::SE | Handle::SW);
+    if west {
+        l = (l + dx).clamp(0.0, r - MIN_MANUAL);
+    }
+    if east {
+        r = (r + dx).clamp(l + MIN_MANUAL, 1.0);
+    }
+    if north {
+        t = (t + dy).clamp(0.0, b - MIN_MANUAL);
+    }
+    if south {
+        b = (b + dy).clamp(t + MIN_MANUAL, 1.0);
+    }
+    CropBox {
+        x: l,
+        y: t,
+        w: r - l,
+        h: b - t,
+    }
+}
+
 pub mod synth {
     /// White page `w×h`; fill rect (x0,y0,x1,y1) in pixel coords with value `v`.
     pub fn page(w: usize, h: usize) -> Vec<u8> {
@@ -258,6 +340,71 @@ pub mod synth {
 
 #[cfg(test)]
 mod tests {
+    use super::{drag, hit_handle, Handle, MIN_MANUAL};
+
+    const B: CropBox = CropBox {
+        x: 0.1,
+        y: 0.2,
+        w: 0.6,
+        h: 0.5,
+    };
+
+    fn same(a: CropBox, b: CropBox) -> bool {
+        (a.x - b.x).abs() < 1e-9
+            && (a.y - b.y).abs() < 1e-9
+            && (a.w - b.w).abs() < 1e-9
+            && (a.h - b.h).abs() < 1e-9
+    }
+
+    #[test]
+    fn handle_hit_testing() {
+        let tol = (0.02, 0.02);
+        assert_eq!(hit_handle(B, 0.1, 0.2, tol), Some(Handle::NW));
+        assert_eq!(hit_handle(B, 0.7, 0.7, tol), Some(Handle::SE));
+        assert_eq!(hit_handle(B, 0.4, 0.21, tol), Some(Handle::N));
+        assert_eq!(hit_handle(B, 0.69, 0.4, tol), Some(Handle::E));
+        assert_eq!(hit_handle(B, 0.4, 0.45, tol), Some(Handle::Move));
+        assert_eq!(hit_handle(B, 0.9, 0.9, tol), None);
+    }
+
+    #[test]
+    fn drag_edges_corners_and_move_stay_in_bounds() {
+        let r = drag(B, Handle::W, -0.05, 0.0);
+        assert!(same(
+            r,
+            CropBox {
+                x: 0.05,
+                w: 0.65,
+                ..B
+            }
+        ));
+        // Corner past the page edge clamps to it.
+        let r = drag(B, Handle::SE, 0.9, 0.9);
+        assert!(same(
+            r,
+            CropBox {
+                x: 0.1,
+                y: 0.2,
+                w: 0.9,
+                h: 0.8
+            }
+        ));
+        // Edges cannot cross: minimum size is kept.
+        let r = drag(B, Handle::N, 0.0, 0.9);
+        assert!((r.h - MIN_MANUAL).abs() < 1e-9 && (r.y + r.h - 0.7).abs() < 1e-9);
+        // Moving keeps the size and stops at the page edge.
+        let r = drag(B, Handle::Move, 0.9, -0.9);
+        assert!(same(
+            r,
+            CropBox {
+                x: 0.4,
+                y: 0.0,
+                ..B
+            }
+        ));
+        assert!(r.is_valid());
+    }
+
     use super::synth::*;
     use super::*;
 

@@ -295,3 +295,19 @@ Highlights are written with /QuadPoints, /C, /Contents, /T, /NM and the
 Print flag. Poppler (Evince/Papers) generates the appearance; the
 `export_annotated_copy_round_trip` test renders the page with `pdftoppm`
 before and after export and checks that the changed pixels are yellow.
+
+## Manual crop (spec 2.3.3, M2)
+
+### D38. Manual crop editor
+"Crop Margins Manually…" in the reader menu opens a dialog showing the
+current page, uncropped and unthemed (longest side 560 px), with a crop box.
+The box starts at the page's current crop, or a 5 % inset if there is none.
+It has eight handles plus the interior for moving. Grab distance is 10 px,
+minimum size is 10 % of the page per axis, and the box is clamped to the
+page (`folio_core::crop::{hit_handle, drag}`, unit-tested). "Apply to Odd
+Pages / Even Pages / All Pages" writes `crop_odd` / `crop_even` (spec 3.5
+parity: odd means human page numbers 1, 3, 5…) rounded to 3 decimals, and
+sets `crop_mode = manual`. "Reset" makes the box the full page; applying a
+full-page box clears that parity, and if both parities are cleared the mode
+returns to `none`. There is no shortcut for the editor (the spec lists none);
+Ctrl+Alt+C still toggles auto crop.

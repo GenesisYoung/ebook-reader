@@ -2,6 +2,7 @@
 
 mod annot;
 pub mod canvas;
+mod crop_edit;
 mod draw;
 mod input;
 pub mod layout;
@@ -283,6 +284,7 @@ impl Reader {
         menu.append_section(None, &zoom_sec);
         let other = gio::Menu::new();
         other.append(Some("Auto Crop Margins"), Some("win.toggle-crop"));
+        other.append(Some("Crop Margins Manually…"), Some("win.manual-crop"));
         other.append(Some("Cycle Theme"), Some("win.cycle-theme"));
         other.append(Some("Full Screen"), Some("win.fullscreen"));
         other.append(Some("Focus Mode"), Some("win.focus-mode"));

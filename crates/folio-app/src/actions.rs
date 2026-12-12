@@ -81,6 +81,7 @@ pub fn install(ctx: &Rc<Ctx>) {
         r.set_zoom(ZoomMode::FitPage, None, None)
     });
     add_r(ctx, "toggle-crop", |r| r.toggle_crop());
+    add_r(ctx, "manual-crop", |r| r.manual_crop_dialog());
     add_r(ctx, "rotate-left", |r| {
         r.ctx()
             .toast("Page rotation is not available yet (planned for M3)")
