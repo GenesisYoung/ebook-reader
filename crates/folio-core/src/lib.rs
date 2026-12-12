@@ -5,6 +5,7 @@ pub mod book_id;
 pub mod crop;
 pub mod db;
 pub mod export;
+pub mod geometry;
 pub mod history;
 pub mod models;
 pub mod progress;
