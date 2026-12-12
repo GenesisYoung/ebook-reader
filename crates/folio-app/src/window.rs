@@ -133,10 +133,16 @@ impl Ctx {
     /// Show a transient message; a newer toast replaces the previous one
     /// instead of queueing behind it (e.g. repeated theme cycling).
     pub fn toast(&self, msg: &str) {
-        let t = adw::Toast::builder()
-            .title(glib::markup_escape_text(msg).as_str())
-            .timeout(4)
-            .build();
+        self.show_toast(
+            adw::Toast::builder()
+                .title(glib::markup_escape_text(msg).as_str())
+                .timeout(4)
+                .build(),
+        );
+    }
+
+    /// Show a prepared toast (e.g. with an Undo button), replacing the previous one.
+    pub fn show_toast(&self, t: adw::Toast) {
         if let Some(old) = self.last_toast.replace(Some(t.clone())) {
             old.dismiss();
         }
@@ -251,16 +257,17 @@ fn futures_block<R: Send + 'static>(
     ctx.block_on(db.call(f))
 }
 
-/// Window geometry lives in GSettings (installed schema only: running from
-/// `cargo run` without the compiled schema simply skips it).
-fn geometry_settings() -> Option<gio::Settings> {
+/// Device-local UI state (window geometry, library view/sort) lives in
+/// GSettings; installed schema only: running from `cargo run` without the
+/// compiled schema simply skips it.
+pub fn ui_settings() -> Option<gio::Settings> {
     let src = gio::SettingsSchemaSource::default()?;
     src.lookup(crate::application::APP_ID, true)?;
     Some(gio::Settings::new(crate::application::APP_ID))
 }
 
 fn restore_geometry(win: &adw::ApplicationWindow) {
-    if let Some(s) = geometry_settings() {
+    if let Some(s) = ui_settings() {
         win.set_default_size(
             s.int("window-width").max(360),
             s.int("window-height").max(360),
@@ -272,7 +279,7 @@ fn restore_geometry(win: &adw::ApplicationWindow) {
 }
 
 fn save_geometry(win: &adw::ApplicationWindow) {
-    if let Some(s) = geometry_settings() {
+    if let Some(s) = ui_settings() {
         let (w, h) = win.default_size();
         let _ = s.set_int("window-width", w);
         let _ = s.set_int("window-height", h);

@@ -8,6 +8,7 @@ mod reader;
 mod window;
 
 fn main() -> glib::ExitCode {
+    perf::mark_start();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("FOLIO_LOG")

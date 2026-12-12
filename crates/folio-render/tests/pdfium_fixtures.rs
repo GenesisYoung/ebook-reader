@@ -340,6 +340,62 @@ fn export_annotated_copy_round_trip() {
         s.contains("/Highlight") && s.contains("/QuadPoints"),
         "highlight written"
     );
+    poppler_shows_highlight(&path, &dest, 2);
+}
+
+/// Render page `page` (1-based) with poppler, the engine behind Evince/Papers,
+/// before and after export; the pixels that changed must be the yellow
+/// highlight. Skipped when `pdftoppm` is not installed.
+fn poppler_shows_highlight(orig: &std::path::Path, annotated: &std::path::Path, page: u32) {
+    fn ppm(pdf: &std::path::Path, page: u32) -> Option<(usize, usize, Vec<u8>)> {
+        let out = std::process::Command::new("pdftoppm")
+            .args(["-r", "72", "-f", &page.to_string(), "-l", &page.to_string()])
+            .arg(pdf)
+            .output()
+            .ok()?;
+        assert!(out.status.success(), "pdftoppm failed");
+        // P6\n<w> <h>\n255\n<rgb...>
+        let d = out.stdout;
+        let mut fields = Vec::new();
+        let mut i = 0;
+        while fields.len() < 4 {
+            while d[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let st = i;
+            while !d[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            fields.push(String::from_utf8_lossy(&d[st..i]).to_string());
+        }
+        assert_eq!(fields[0], "P6");
+        let (w, h) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
+        Some((w, h, d[i + 1..].to_vec()))
+    }
+    let Some((w, h, a)) = ppm(orig, page) else {
+        eprintln!("pdftoppm not installed; poppler check skipped");
+        return;
+    };
+    let (w2, h2, b) = ppm(annotated, page).unwrap();
+    assert_eq!((w, h), (w2, h2));
+    let (mut changed, mut yellow) = (0usize, 0usize);
+    for (pa, pb) in a.as_chunks::<3>().0.iter().zip(b.as_chunks::<3>().0) {
+        if pa != pb {
+            changed += 1;
+            // Yellow over paper: red stays high, blue drops the most.
+            if pb[0] > 200 && pb[2] + 40 < pb[0] {
+                yellow += 1;
+            }
+        }
+    }
+    assert!(
+        changed > 100,
+        "poppler drew no highlight ({changed} px changed)"
+    );
+    assert!(
+        yellow * 2 > changed,
+        "changed pixels are not yellow ({yellow}/{changed})"
+    );
 }
 
 #[test]

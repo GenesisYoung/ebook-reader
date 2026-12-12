@@ -251,3 +251,47 @@ It contains two inner tabs, "Bookmarks" and "Highlights", as spec 2.7
 describes. The Highlights tab has an All / five-color filter (radio toggles).
 Each row shows the color bar, page label, quoted text (3 lines) and a note
 excerpt; activating a row jumps to the highlight and selects it.
+
+## Library (spec 2.2, M2)
+
+### D32. "All Books" is a virtualized GridView / ListView
+A `FlowBox` creates every card and decodes every cover: 1000 covers at
+400×566 RGBA come to about 900 MB of textures. Folio now uses one
+`gio::ListStore` behind a `gtk::GridView` (grid) or `gtk::ListView` (list),
+and only the visible view is attached to the model. Covers are decoded at
+card size (150 px wide; 40 px in the list; times the scale factor) by one
+background thread, in request order, into a FIFO cache of 400 textures. The
+on-disk cover stays at the spec's 400 px.
+
+### D33. Cover decoding starts after the library's first frame
+Before its first allocation, GridView binds about 200 items. Decoding their
+covers right away kept the main thread busy and pushed the first frame back.
+Requests are now held until the first painted frame and then released in
+display order. Measured with 1000 books, release build, cold page cache:
+`perf.library_ready_ms` 931–974 ms (it was 1511–1703 ms with immediate
+decoding).
+
+### D34. `perf.library_ready_ms` runs from process start to the first painted frame
+PERF-8 says "launch to interactive library". `perf::mark_start()` is the
+first statement in `main`; the metric is logged in the frame clock's
+`after-paint` handler for the first frame after the library is populated.
+Nothing is logged when restore-session goes straight into a book.
+
+### D35. Library view and sort order are device-local GSettings
+The `library-view` and `library-sort` keys are UI state, like window
+geometry, and are not in the shared settings table (spec 3.3 has no key for
+them).
+
+### D36. Card context menu
+Right-click or long-press on a card: Open, Edit Info…, Show in Files,
+Remove from Library…. Remove is a soft delete (`books.deleted_at`, spec 3.3)
+after a confirmation that says the file is not deleted and that annotations
+are kept. A toast offers Undo, which clears `deleted_at`. Edit Info changes
+title/author (NFC-normalized, empty author → NULL); Save is disabled while
+the title is empty.
+
+### D37. The annotated PDF carries no appearance streams
+Highlights are written with /QuadPoints, /C, /Contents, /T, /NM and the
+Print flag. Poppler (Evince/Papers) generates the appearance; the
+`export_annotated_copy_round_trip` test renders the page with `pdftoppm`
+before and after export and checks that the changed pixels are yellow.
