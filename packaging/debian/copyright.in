@@ -1,0 +1,16 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: folio
+Source: https://github.com/GenesisYoung/ebook-reader
+
+Files: *
+Copyright: 2026 Genesis Young
+License: LicenseRef-proprietary
+ All rights reserved. The license for Folio itself has not been chosen yet
+ by the project owner; this placeholder will be replaced when it is.
+
+Files: usr/lib/folio/libpdfium.so
+Copyright: 2014 The PDFium Authors and the third-party authors listed below
+Comment: Prebuilt binary from https://github.com/bblanchon/pdfium-binaries
+ (@PDFIUM_VERSION@). The full license texts of PDFium and every third-party
+ component compiled into it follow verbatim.
+License: BSD-3-Clause and Apache-2.0 and others (see below)

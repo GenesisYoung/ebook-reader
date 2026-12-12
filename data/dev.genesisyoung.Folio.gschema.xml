@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Window geometry only. All reading preferences live in the shared SQLite
+     settings table (spec 3.3) so they travel with the library/export. -->
+<schemalist gettext-domain="folio">
+  <schema id="dev.genesisyoung.Folio" path="/dev/genesisyoung/Folio/">
+    <key name="window-width" type="i">
+      <default>1100</default>
+      <summary>Window width</summary>
+    </key>
+    <key name="window-height" type="i">
+      <default>780</default>
+      <summary>Window height</summary>
+    </key>
+    <key name="window-maximized" type="b">
+      <default>false</default>
+      <summary>Window maximized</summary>
+    </key>
+  </schema>
+</schemalist>

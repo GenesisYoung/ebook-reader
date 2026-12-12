@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.genesisyoung.Folio</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>Folio</name>
+  <summary>Read PDF books comfortably</summary>
+  <developer id="dev.genesisyoung">
+    <name>Genesis Young</name>
+  </developer>
+  <description>
+    <p>
+      Folio is a desktop reader made for PDF books — both scanned books and
+      text PDFs. It remembers where you stopped in every book and keeps your
+      library, bookmarks and highlights in one place.
+    </p>
+    <ul>
+      <li>Automatic margin cropping for scanned books, shared across odd and even pages</li>
+      <li>Light, sepia and dark themes, with an option to keep images in their original colors</li>
+      <li>Single page, two-page spread and continuous scroll layouts</li>
+      <li>Fast full-text search, table of contents and thumbnails</li>
+      <li>Bookmarks, text selection and copy</li>
+    </ul>
+  </description>
+  <url type="homepage">https://github.com/GenesisYoung/ebook-reader</url>
+  <url type="vcs-browser">https://github.com/GenesisYoung/ebook-reader</url>
+  <launchable type="desktop-id">dev.genesisyoung.Folio.desktop</launchable>
+  <provides>
+    <binary>folio</binary>
+    <mediatype>application/pdf</mediatype>
+  </provides>
+  <categories>
+    <category>Office</category>
+    <category>Viewer</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <releases>
+    <release version="0.1.0" date="2026-12-12">
+      <description>
+        <p>First milestone (M1): the core reader.</p>
+      </description>
+    </release>
+  </releases>
+</component>
