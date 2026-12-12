@@ -311,3 +311,27 @@ sets `crop_mode = manual`. "Reset" makes the box the full page; applying a
 full-page box clears that parity, and if both parities are cleared the mode
 returns to `none`. There is no shortcut for the editor (the spec lists none);
 Ctrl+Alt+C still toggles auto crop.
+
+## Preferences and session (spec 2.11, M2)
+
+### D39. Page-turn animation is a 120 ms fade-in
+Spec 2.3.1 allows "no animation, or a fade-in ≤ 150 ms that can be disabled
+in settings". In single-page and spread modes, a page change fades the pages
+from 35 % to 100 % opacity over 120 ms (ease-out). It is off when
+`page_turn_animation` is false or when GTK animations are disabled (the
+system "Reduce motion", spec 2.12). Continuous scrolling is not animated.
+PERF-4 still measures the first frame after the turn, which already shows
+the new page.
+
+### D40. Missing covers are regenerated on demand
+Covers used to be generated only at import, so "Clear thumbnail cache" or a
+deleted cache file left cards blank permanently. When the library cannot
+decode a cover, it renders one in the background at Analysis priority (spec
+2.2 step 7 rules), once per book per session, then retries every waiting
+card size. The import's own cover job still runs; the regeneration job skips
+rendering if the file appeared in the meantime. This also replaced a racy
+1.5 s refresh timer after import.
+
+### D41. `ui_language` is stored but has no effect until i18n (M3)
+The preference row exists and saves the value. The zh-Hans UI is an M3
+checklist item (D26).

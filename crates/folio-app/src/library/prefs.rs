@@ -212,6 +212,30 @@ pub fn show(ctx: &Rc<Ctx>) {
     ));
     general.add(&reading);
 
+    let annots = adw::PreferencesGroup::builder()
+        .title("Annotations")
+        .build();
+    let s2 = set.clone();
+    annots.add(&combo(
+        "Default highlight color",
+        &[
+            ("yellow", "Yellow"),
+            ("green", "Green"),
+            ("blue", "Blue"),
+            ("pink", "Pink"),
+            ("purple", "Purple"),
+        ],
+        &s.default_highlight_color,
+        move |v| {
+            let v = v.to_string();
+            s2(
+                Box::new(move |x| x.default_highlight_color = v.clone()),
+                false,
+            )
+        },
+    ));
+    general.add(&annots);
+
     let perf = adw::PreferencesGroup::builder()
         .title("Performance")
         .build();
@@ -277,6 +301,9 @@ pub fn show(ctx: &Rc<Ctx>) {
         "Clear",
         Box::new(move || {
             let _ = std::fs::remove_dir_all(crate::paths::covers_dir());
+            // Covers are regenerated in the background as cards are shown.
+            c.library().clear_cover_cache();
+            c.library().refresh();
             c.toast("Thumbnail cache cleared");
         }),
     ));

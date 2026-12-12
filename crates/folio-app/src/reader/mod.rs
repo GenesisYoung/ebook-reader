@@ -211,6 +211,8 @@ pub struct Reader {
     /// Floating menu for selections and highlights (parented to the canvas).
     pub annot_popover: gtk::Popover,
     pub sel_menu_pending: Cell<bool>,
+    /// Start of the paginated page-turn fade-in (spec 2.3.1, 2.11).
+    pub fade_start: Cell<Option<Instant>>,
 }
 
 impl Reader {
@@ -389,6 +391,7 @@ impl Reader {
             focus_mode: Cell::new(false),
             annot_popover,
             sel_menu_pending: Cell::new(false),
+            fade_start: Cell::new(None),
         });
 
         // Message pump from render thread.
@@ -995,6 +998,7 @@ impl Reader {
         };
         let page = page.min(n - 1);
         let mode = st.view.as_ref().map(|v| v.layout_mode).unwrap_or_default();
+        let before = st.current;
         st.current = if mode == LayoutMode::Spread {
             let sp = layout::spreads(n, st.view.as_ref().unwrap().cover_offset);
             sp[layout::spread_index_of(&sp, page)].pages[0]
@@ -1005,11 +1009,54 @@ impl Reader {
         st.turn_preview_logged = false;
         st.overscroll = 0.0;
         st.selection = None;
+        let changed = st.current != before;
         drop(st);
+        if changed {
+            self.start_turn_fade();
+        }
         self.relayout();
         self.set_scroll(None, Some(0.0));
         self.after_viewport_change();
         self.log_turn_if_cached();
+    }
+
+    /// Fade-in of at most 150 ms on a paginated page turn (spec 2.3.1), off
+    /// when `page_turn_animation` is off or the system asks for reduced
+    /// motion (`gtk-enable-animations = false`, spec 2.12).
+    fn start_turn_fade(&self) {
+        let enabled = self.ctx().settings.borrow().page_turn_animation
+            && gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
+        if !enabled {
+            self.fade_start.set(None);
+            return;
+        }
+        let first = self.fade_start.replace(Some(Instant::now())).is_none();
+        if first {
+            let w = self.ctx().reader.borrow().as_ref().map(Rc::downgrade);
+            self.canvas.add_tick_callback(move |c, _| {
+                let Some(r) = w.as_ref().and_then(|w| w.upgrade()) else {
+                    return glib::ControlFlow::Break;
+                };
+                c.queue_draw();
+                if r.turn_fade_alpha().is_none() {
+                    r.fade_start.set(None);
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+    }
+
+    /// Current page opacity during a turn fade, or None when not fading.
+    pub fn turn_fade_alpha(&self) -> Option<f32> {
+        const FADE_MS: f64 = 120.0;
+        let t = self.fade_start.get()?.elapsed().as_secs_f64() * 1000.0 / FADE_MS;
+        if t >= 1.0 {
+            return None;
+        }
+        // Ease-out from 35 % opacity.
+        let e = 1.0 - (1.0 - t).powi(2);
+        Some((0.35 + 0.65 * e) as f32)
     }
 
     /// PERF-4: when the target page is already rendered (prefetched), no

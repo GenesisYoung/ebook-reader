@@ -34,6 +34,10 @@ impl Reader {
             return;
         }
         let dark = self.ctx().effective_theme() == "dark";
+        let fade = self.turn_fade_alpha();
+        if let Some(a) = fade {
+            s.push_opacity(a as f64);
+        }
         for p in st.layout.visible_pages(&view) {
             let r = st.layout.rects[p].unwrap();
             if self.page_has_light_highlights(&st, p, dark) {
@@ -51,6 +55,9 @@ impl Reader {
             }
             self.draw_overlays(s, &st, p, &r, dark);
             self.draw_highlight_marks(s, &st, p, &r);
+        }
+        if fade.is_some() {
+            s.pop();
         }
     }
 

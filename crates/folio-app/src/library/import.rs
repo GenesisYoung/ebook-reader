@@ -317,10 +317,6 @@ pub async fn import_one(ctx: &Rc<Ctx>, path: &Path) -> Outcome {
             b.close(h);
         }
     }));
-    let lib = ctx.library();
-    glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
-        lib.refresh()
-    });
     Outcome::Added(id)
 }
 

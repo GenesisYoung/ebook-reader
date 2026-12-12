@@ -12,6 +12,7 @@ use crate::window::Ctx;
 use adw::prelude::*;
 use folio_core::models::LibraryEntry;
 use folio_core::progress::{self, ProgressLabel};
+use folio_render::{Job, Priority};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -50,14 +51,19 @@ const LIST_COVER: (i32, i32) = (40, 56);
 struct CoverCache {
     map: HashMap<(String, i32), gtk::gdk::Texture>,
     order: std::collections::VecDeque<(String, i32)>,
-    loading: HashMap<(String, i32), Vec<glib::WeakRef<gtk::Picture>>>,
+    loading: HashMap<CoverKey, (Vec<glib::WeakRef<gtk::Picture>>, DecodeJob)>,
+    /// Books whose missing cover was regenerated this session (once each):
+    /// false while the render is in flight, true when finished.
+    regenerated: HashMap<String, bool>,
     /// Requests held until the library's first frame is painted (PERF-8).
     deferred: Vec<((String, i32), PathBuf, i32, i32)>,
     first_frame: bool,
     decoder: Option<std::sync::mpsc::Sender<DecodeJob>>,
 }
 
-type DecodeJob = ((String, i32), PathBuf, i32, i32);
+/// (book_id, pixel width).
+type CoverKey = (String, i32);
+type DecodeJob = (CoverKey, PathBuf, i32, i32);
 type Decoded = ((String, i32), Option<(glib::Bytes, i32, i32, usize, bool)>);
 
 /// One background thread decodes covers at card size, in request (display) order,
@@ -519,12 +525,17 @@ impl LibraryView {
             pic.set_paintable(Some(t));
             return;
         }
-        if let Some(waiters) = c.loading.get_mut(&key) {
+        if let Some((waiters, _)) = c.loading.get_mut(&key) {
             waiters.push(pic.downgrade());
             return;
         }
-        c.loading.insert(key.clone(), vec![pic.downgrade()]);
-        let job = (key, crate::paths::cover_path(id), size.0 * sf, size.1 * sf);
+        let job = (
+            key.clone(),
+            crate::paths::cover_path(id),
+            size.0 * sf,
+            size.1 * sf,
+        );
+        c.loading.insert(key, (vec![pic.downgrade()], job.clone()));
         if c.first_frame {
             drop(c);
             self.send_decode(job);
@@ -551,16 +562,22 @@ impl LibraryView {
         }
     }
 
-    fn cover_decoded(&self, key: (String, i32), out: Option<(glib::Bytes, i32, i32, usize, bool)>) {
+    fn cover_decoded(
+        self: &Rc<Self>,
+        key: (String, i32),
+        out: Option<(glib::Bytes, i32, i32, usize, bool)>,
+    ) {
+        let Some((bytes, w, h, stride, alpha)) = out else {
+            self.regenerate_cover(key);
+            return;
+        };
         let waiters = self
             .covers
             .borrow_mut()
             .loading
             .remove(&key)
+            .map(|(w, _)| w)
             .unwrap_or_default();
-        let Some((bytes, w, h, stride, alpha)) = out else {
-            return;
-        };
         let fmt = if alpha {
             gtk::gdk::MemoryFormat::R8g8b8a8
         } else {
@@ -572,6 +589,83 @@ impl LibraryView {
             p.set_paintable(Some(&tex));
         }
         self.covers.borrow_mut().insert(key, tex);
+    }
+
+    /// The cover file is missing (cache cleared, import still running, …):
+    /// render it again in the background (spec 2.2 step 7), once per book
+    /// per session, then retry the decode.
+    fn regenerate_cover(self: &Rc<Self>, key: (String, i32)) {
+        let id = key.0.clone();
+        let path = self
+            .entries
+            .borrow()
+            .iter()
+            .find(|e| e.book.id == id && !e.missing)
+            .and_then(|e| e.path.clone());
+        let state = self.covers.borrow().regenerated.get(&id).copied();
+        match state {
+            // In flight: this size is retried with the others when it finishes.
+            Some(false) => return,
+            // Already regenerated and still undecodable: give up.
+            Some(true) => {
+                self.covers.borrow_mut().loading.remove(&key);
+                return;
+            }
+            None => {}
+        }
+        let (Some(path), Some(ctx)) = (path, self.ctx.upgrade()) else {
+            self.covers.borrow_mut().loading.remove(&key);
+            return;
+        };
+        self.covers
+            .borrow_mut()
+            .regenerated
+            .insert(id.clone(), false);
+        let cover = crate::paths::cover_path(&id);
+        let (tx, rx) = async_channel::bounded::<bool>(1);
+        ctx.render.submit(Job::new(Priority::Analysis, move |b| {
+            // The import's own cover job may have written it meanwhile.
+            let mut ok = cover.exists();
+            if !ok {
+                if let Ok(h) = b.open(std::path::Path::new(&path), None) {
+                    if let Some(png) = folio_render::analysis::cover_png(b, h) {
+                        let _ = std::fs::create_dir_all(cover.parent().unwrap());
+                        ok = std::fs::write(&cover, png).is_ok();
+                    }
+                    b.close(h);
+                }
+            }
+            let _ = tx.send_blocking(ok);
+        }));
+        let v = self.clone();
+        glib::spawn_future_local(async move {
+            let ok = rx.recv().await.unwrap_or(false);
+            v.covers.borrow_mut().regenerated.insert(id.clone(), true);
+            // Retry every size that was waiting for this book.
+            let jobs: Vec<DecodeJob> = v
+                .covers
+                .borrow()
+                .loading
+                .iter()
+                .filter(|(k, _)| k.0 == id)
+                .map(|(_, (_, j))| j.clone())
+                .collect();
+            for j in jobs {
+                if ok {
+                    v.send_decode(j);
+                } else {
+                    v.covers.borrow_mut().loading.remove(&j.0);
+                }
+            }
+        });
+    }
+
+    /// Forget decoded covers (e.g. after "Clear thumbnail cache").
+    pub fn clear_cover_cache(&self) {
+        let mut c = self.covers.borrow_mut();
+        c.map.clear();
+        c.order.clear();
+        c.regenerated.clear();
     }
 
     /// After the first frame: release the deferred cover requests.
