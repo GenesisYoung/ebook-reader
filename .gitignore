@@ -1,0 +1,4 @@
+target/
+vendor/
+shared/fixtures/*.pdf
+shared/fixtures/*.expected.json

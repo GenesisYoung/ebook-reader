@@ -1,0 +1,13 @@
+[package]
+name = "folio-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+folio-core.workspace = true
+pdfium-render.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+async-channel.workspace = true
