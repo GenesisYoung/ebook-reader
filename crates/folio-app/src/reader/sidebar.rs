@@ -7,8 +7,14 @@ use std::rc::Rc;
 
 pub const THUMB_W: f64 = 120.0;
 
-/// (row, page, depth, path)
-type OutlineRow = (gtk::ListBoxRow, usize, usize, Vec<usize>);
+/// (row, page, depth, path, disclosure button if the entry has children)
+type OutlineRow = (
+    gtk::ListBoxRow,
+    usize,
+    usize,
+    Vec<usize>,
+    Option<gtk::Button>,
+);
 
 pub struct Sidebar {
     pub widget: gtk::Box,
@@ -25,7 +31,9 @@ pub struct Sidebar {
     pub filter_buttons: Vec<gtk::ToggleButton>,
     pub search_list: gtk::ListBox,
     pub search_notice: gtk::Label,
-    rows: std::cell::RefCell<Vec<OutlineRow>>, // row, page, depth, path
+    rows: std::cell::RefCell<Vec<OutlineRow>>,
+    /// Outline paths the user collapsed (spec 2.5: expandable/collapsible tree).
+    collapsed: std::cell::RefCell<std::collections::HashSet<Vec<usize>>>,
     thumb_pictures: std::cell::RefCell<std::collections::HashMap<u32, gtk::Picture>>,
 }
 
@@ -231,6 +239,7 @@ impl Sidebar {
             search_list,
             search_notice,
             rows: Default::default(),
+            collapsed: Default::default(),
             thumb_pictures: Default::default(),
         }
     }
@@ -240,6 +249,7 @@ impl Sidebar {
             self.outline_list.remove(&c);
         }
         self.rows.borrow_mut().clear();
+        self.collapsed.borrow_mut().clear();
         self.thumbs_model
             .splice(0, self.thumbs_model.n_items(), &[]);
         self.thumb_pictures.borrow_mut().clear();
@@ -271,12 +281,66 @@ pub fn connect(r: &Rc<Reader>) {
             }
         });
     });
+    // Outline keyboard: Left collapses (or moves to the parent), Right expands.
+    let keys = gtk::EventControllerKey::new();
+    let w = Rc::downgrade(r);
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let Some(r) = w.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let expand = match key {
+            gtk::gdk::Key::Left | gtk::gdk::Key::KP_Left => false,
+            gtk::gdk::Key::Right | gtk::gdk::Key::KP_Right => true,
+            _ => return glib::Propagation::Proceed,
+        };
+        let Some(focused) = r
+            .sidebar
+            .outline_list
+            .focus_child()
+            .and_downcast::<gtk::ListBoxRow>()
+        else {
+            return glib::Propagation::Proceed;
+        };
+        let found = r
+            .sidebar
+            .rows
+            .borrow()
+            .iter()
+            .find(|x| x.0 == focused)
+            .map(|x| (x.3.clone(), x.4.is_some()));
+        let Some((path, has_children)) = found else {
+            return glib::Propagation::Proceed;
+        };
+        let collapsed = r.sidebar.collapsed.borrow().contains(&path);
+        if has_children && (expand == collapsed) {
+            r.outline_toggle(&path, Some(expand));
+        } else if !expand && path.len() > 1 {
+            let parent = r
+                .sidebar
+                .rows
+                .borrow()
+                .iter()
+                .find(|x| x.3 == path[..path.len() - 1])
+                .map(|x| x.0.clone());
+            if let Some(p) = parent {
+                p.grab_focus();
+            }
+        }
+        glib::Propagation::Stop
+    });
+    r.sidebar.outline_list.add_controller(keys);
     // Outline activation
     let w = Rc::downgrade(r);
     r.sidebar.outline_list.connect_row_activated(move |_, row| {
         let Some(r) = w.upgrade() else { return };
         let idx = row.index() as usize;
-        let target = r.sidebar.rows.borrow().get(idx).map(|x| x.3.clone());
+        let target = r
+            .sidebar
+            .rows
+            .borrow()
+            .iter()
+            .find(|x| x.0.index() as usize == idx)
+            .map(|x| x.3.clone());
         if let Some(path) = target {
             let item = {
                 let st = r.state.borrow();
@@ -431,19 +495,37 @@ impl Reader {
             self.sidebar.outline_stack.set_visible_child_name("empty");
         } else {
             self.sidebar.outline_stack.set_visible_child_name("list");
-            let mut rows = Vec::new();
+            let mut rows: Vec<OutlineRow> = Vec::new();
             fn add(
                 list: &gtk::ListBox,
                 items: &[OutlineItem],
                 depth: usize,
                 path: &mut Vec<usize>,
-                rows: &mut Vec<(gtk::ListBoxRow, usize, usize, Vec<usize>)>,
+                rows: &mut Vec<OutlineRow>,
                 d: &super::DocInfo,
             ) {
                 for (i, it) in items.iter().enumerate() {
                     path.push(i);
-                    let hb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                    hb.set_margin_start(6 + depth as i32 * 16);
+                    let hb = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                    hb.set_margin_start(2 + depth as i32 * 16);
+                    let disclosure = (!it.children.is_empty()).then(|| {
+                        let b = gtk::Button::builder()
+                            .icon_name("pan-down-symbolic")
+                            .css_classes(["flat", "circular", "folio-disclosure"])
+                            .valign(gtk::Align::Center)
+                            .focus_on_click(false)
+                            .tooltip_text("Collapse")
+                            .build();
+                        b.update_property(&[gtk::accessible::Property::Label(&format!(
+                            "Collapse {}",
+                            it.title
+                        ))]);
+                        b
+                    });
+                    match &disclosure {
+                        Some(b) => hb.append(b),
+                        None => hb.append(&gtk::Box::builder().width_request(24).build()),
+                    }
                     let t = gtk::Label::builder()
                         .label(&it.title)
                         .xalign(0.0)
@@ -461,8 +543,17 @@ impl Reader {
                     }
                     let row = gtk::ListBoxRow::builder().child(&hb).build();
                     row.set_tooltip_text(Some(&it.title));
+                    if disclosure.is_some() {
+                        row.update_state(&[gtk::accessible::State::Expanded(Some(true))]);
+                    }
                     list.append(&row);
-                    rows.push((row, it.page.unwrap_or(usize::MAX), depth, path.clone()));
+                    rows.push((
+                        row,
+                        it.page.unwrap_or(usize::MAX),
+                        depth,
+                        path.clone(),
+                        disclosure,
+                    ));
                     add(list, &it.children, depth + 1, path, rows, d);
                     path.pop();
                 }
@@ -475,6 +566,17 @@ impl Reader {
                 &mut rows,
                 d,
             );
+            let weak = self.ctx().reader.borrow().as_ref().map(Rc::downgrade);
+            for (_, _, _, path, disc) in &rows {
+                if let Some(b) = disc {
+                    let (w, path) = (weak.clone(), path.clone());
+                    b.connect_clicked(move |_| {
+                        if let Some(r) = w.as_ref().and_then(|w| w.upgrade()) {
+                            r.outline_toggle(&path, None);
+                        }
+                    });
+                }
+            }
             *self.sidebar.rows.borrow_mut() = rows;
         }
         let items: Vec<String> = (0..d.page_count).map(|i| i.to_string()).collect();
@@ -613,14 +715,62 @@ impl Reader {
         d.present(Some(&self.ctx().window));
     }
 
+    /// Collapse/expand an outline entry (`expand`: None = toggle).
+    pub fn outline_toggle(&self, path: &[usize], expand: Option<bool>) {
+        {
+            let mut c = self.sidebar.collapsed.borrow_mut();
+            let now_collapsed = c.contains(path);
+            let collapse = match expand {
+                Some(e) => !e,
+                None => !now_collapsed,
+            };
+            if collapse {
+                c.insert(path.to_vec());
+            } else {
+                c.remove(path);
+            }
+        }
+        let collapsed = self.sidebar.collapsed.borrow();
+        for (row, _, _, p, disc) in self.sidebar.rows.borrow().iter() {
+            let hidden = (1..p.len()).any(|n| collapsed.contains(&p[..n]));
+            row.set_visible(!hidden);
+            if let Some(b) = disc {
+                let is_collapsed = collapsed.contains(p);
+                b.set_icon_name(if is_collapsed {
+                    "pan-end-symbolic"
+                } else {
+                    "pan-down-symbolic"
+                });
+                b.set_tooltip_text(Some(if is_collapsed { "Expand" } else { "Collapse" }));
+                row.update_state(&[gtk::accessible::State::Expanded(Some(!is_collapsed))]);
+            }
+        }
+        drop(collapsed);
+        self.sidebar_track_current();
+    }
+
     /// Highlight the current chapter and current thumbnail.
     pub fn sidebar_track_current(&self) {
         let cur = self.state.borrow().current;
         let rows = self.sidebar.rows.borrow();
+        let collapsed = self.sidebar.collapsed.borrow();
+        // Current chapter; if its row is inside a collapsed entry, the
+        // nearest visible ancestor is highlighted instead.
         let best = rows
             .iter()
-            .rfind(|(_, p, _, _)| *p != usize::MAX && *p <= cur)
-            .map(|x| x.0.clone());
+            .rfind(|(_, p, _, _, _)| *p != usize::MAX && *p <= cur)
+            .map(|x| {
+                let hidden_at = (1..x.3.len()).find(|n| collapsed.contains(&x.3[..*n]));
+                match hidden_at {
+                    Some(n) => rows
+                        .iter()
+                        .find(|r| r.3 == x.3[..n])
+                        .map(|r| r.0.clone())
+                        .unwrap_or_else(|| x.0.clone()),
+                    None => x.0.clone(),
+                }
+            });
+        drop(collapsed);
         match best {
             Some(row) => self.sidebar.outline_list.select_row(Some(&row)),
             None => self.sidebar.outline_list.unselect_all(),

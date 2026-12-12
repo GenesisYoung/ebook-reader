@@ -126,7 +126,7 @@ Fit width / fit page compute **one** scale for the whole document from the
 widest (cropped) page, so pages of different sizes keep their relative size,
 as in print. Per-page fit would make mixed-size documents jump in size.
 
-### D14. Outline sidebar is a flat, indented list (deviation, Linux only)
+### D14. Outline sidebar is a flat, indented list (deviation, Linux only) — resolved in M2, see D42
 The TOC is a `GtkListBox` with each level indented. It cannot be expanded or
 collapsed yet; that is planned for M2 with `GtkTreeListModel`. All entries
 are visible and jumpable, the current chapter is highlighted, and depth is
@@ -335,3 +335,14 @@ rendering if the file appeared in the meantime. This also replaced a racy
 ### D41. `ui_language` is stored but has no effect until i18n (M3)
 The preference row exists and saves the value. The zh-Hans UI is an M3
 checklist item (D26).
+
+### D42. Collapsible outline (resolves D14)
+The outline stays a `GtkListBox`; outlines are small, and the current-chapter
+tracking already uses its rows. `GtkTreeListModel` was not needed. Entries
+with children get a disclosure button (▾/▸, with the accessible "expanded"
+state). Collapsing hides all descendant rows; Left collapses the focused
+entry or moves focus to its parent, and Right expands. Everything starts
+expanded, as in M1. When the current chapter is inside a collapsed entry,
+the nearest visible ancestor is highlighted instead; the tree is not
+expanded automatically, so it doesn't fight the user's choice. The collapsed
+state is not persisted.
