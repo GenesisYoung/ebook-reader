@@ -53,6 +53,8 @@ pub const ACCELS: &[(&str, &[&str])] = &[
     ("win.search-prev", &["<Ctrl><Shift>g"]),
     ("win.copy", &["<Ctrl>c"]),
     ("win.bookmark", &["<Ctrl>d"]),
+    ("win.highlight", &["<Ctrl><Shift>h"]),
+    ("win.add-note", &["<Ctrl><Shift>n"]),
 ];
 
 impl FolioApplication {
@@ -64,6 +66,15 @@ impl FolioApplication {
         let ctx: Rc<RefCell<Option<Rc<Ctx>>>> = Rc::default();
 
         app.connect_startup(|app| {
+            let css = gtk::CssProvider::new();
+            css.load_from_string(include_str!("style.css"));
+            if let Some(d) = gtk::gdk::Display::default() {
+                gtk::style_context_add_provider_for_display(
+                    &d,
+                    &css,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                );
+            }
             for (action, accels) in ACCELS {
                 app.set_accels_for_action(action, accels);
             }

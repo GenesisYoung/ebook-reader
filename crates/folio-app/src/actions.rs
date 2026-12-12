@@ -139,6 +139,8 @@ pub fn install(ctx: &Rc<Ctx>) {
         }
     });
     add_r(ctx, "bookmark", |r| r.toggle_bookmark());
+    add_r(ctx, "highlight", |r| r.highlight_selection(None, None));
+    add_r(ctx, "add-note", |r| r.add_note_to_selection());
     let esc = gio::SimpleAction::new("escape", None);
     let w = Rc::downgrade(ctx);
     esc.connect_activate(move |_, _| {
@@ -219,6 +221,10 @@ const SHORTCUTS_UI: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
           <child><object class="GtkShortcutsShortcut"><property name="title">Next / previous result</property><property name="accelerator">&lt;Ctrl&gt;g &lt;Ctrl&gt;&lt;Shift&gt;g</property></object></child>
           <child><object class="GtkShortcutsShortcut"><property name="title">Copy selected text</property><property name="accelerator">&lt;Ctrl&gt;c</property></object></child>
           <child><object class="GtkShortcutsShortcut"><property name="title">Add / remove bookmark</property><property name="accelerator">&lt;Ctrl&gt;d</property></object></child>
+          <child><object class="GtkShortcutsShortcut"><property name="title">Highlight selection (default color)</property><property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;h</property></object></child>
+          <child><object class="GtkShortcutsShortcut"><property name="title">Highlight selection in color 1–5</property><property name="accelerator">1 2 3 4 5</property></object></child>
+          <child><object class="GtkShortcutsShortcut"><property name="title">Add note to selection / highlight</property><property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;n</property></object></child>
+          <child><object class="GtkShortcutsShortcut"><property name="title">Delete selected highlight</property><property name="accelerator">Delete</property></object></child>
         </object></child>
       </object>
     </child>

@@ -215,3 +215,39 @@ backtraces; stripping takes it from 73 MB to 7.6 MB.
 ### D26. Localization (`folio.mo`, `Name[zh_CN]`) is deferred to M3
 Spec 5.10 lists `/usr/share/locale/zh_CN/LC_MESSAGES/folio.mo`, but i18n is
 an M3 item in the checklist. The M1 .deb ships English only.
+
+## Highlights and notes (spec 2.7, M2)
+
+### D27. Light-theme Multiply is drawn as an opaque, pre-mixed fill
+With a translucent top layer, GSK's GL renderer (GTK 4.14) applies the alpha
+twice in `BlendMode::Multiply`. Measured on white: yellow came out as
+(194, 187, 155) instead of (255, 239, 157). Folio therefore pre-mixes the
+color with white, `c' = 1 − 0.40 + 0.40·c`, and multiplies it at alpha 1.
+Since `dst · c'` equals `mix(dst, dst·c, 0.40)`, this is exactly Multiply at
+alpha 0.40 on any backdrop: paper, sepia or image. Measured after the change:
+green (172, 237, 188) and yellow (255, 239, 157), matching the spec values.
+Dark themes use a Normal blend at alpha 0.35, as specified.
+
+### D28. The selection menu waits for page text
+A drag that starts before the page's text layer has loaded has no character
+range yet. The menu is shown when the text arrives (`sel_menu_pending`), not
+silently dropped.
+
+### D29. Keyboard handling while the annotation popover is open
+The autohide popover takes keyboard focus, so neither the canvas key
+controller nor the application accelerators see key presses. The popover has
+its own capture-phase controller that handles 1–5, Delete, Ctrl+Shift+H and
+Ctrl+Shift+N. With a highlight active and no selection, 1–5 **recolors** that
+highlight. Spec 2.8.4 only covers "with a selection"; recoloring an active
+highlight is an extension that does not conflict with it.
+
+### D30. Note marker hit area
+The 14×12 px margin marker accepts clicks and hover within 4 px of its edges.
+Hovering it shows the first 400 characters of the note as a tooltip; the full
+note opens in the editor.
+
+### D31. The sidebar tab is named "Notes"
+It contains two inner tabs, "Bookmarks" and "Highlights", as spec 2.7
+describes. The Highlights tab has an All / five-color filter (radio toggles).
+Each row shows the color bar, page label, quoted text (3 lines) and a note
+excerpt; activating a row jumps to the highlight and selects it.

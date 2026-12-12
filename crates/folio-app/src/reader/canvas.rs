@@ -33,6 +33,11 @@ mod imp {
             self.obj().set_focusable(true);
             self.obj().set_overflow(gtk::Overflow::Hidden);
         }
+        fn dispose(&self) {
+            while let Some(c) = self.obj().first_child() {
+                c.unparent();
+            }
+        }
     }
 
     impl WidgetImpl for PageCanvas {
@@ -44,6 +49,17 @@ mod imp {
                 h
             };
             (v, v, -1, -1)
+        }
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            self.parent_size_allocate(width, height, baseline);
+            // Popovers parented to a custom widget must be presented by it.
+            let mut c = self.obj().first_child();
+            while let Some(ch) = c {
+                if let Some(p) = ch.downcast_ref::<gtk::Popover>() {
+                    p.present();
+                }
+                c = ch.next_sibling();
+            }
         }
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             if let Some(f) = self.draw.borrow().as_ref() {

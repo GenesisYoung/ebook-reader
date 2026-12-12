@@ -19,6 +19,10 @@ pub struct Sidebar {
     pub thumbs_model: gtk::StringList,
     pub thumbs_sel: gtk::SingleSelection,
     pub bookmarks_list: gtk::ListBox,
+    pub highlights_list: gtk::ListBox,
+    pub highlight_ids: std::cell::RefCell<Vec<String>>,
+    /// Color filter toggles: index 0 = All, 1..=5 = HighlightColor::ALL.
+    pub filter_buttons: Vec<gtk::ToggleButton>,
     pub search_list: gtk::ListBox,
     pub search_notice: gtk::Label,
     rows: std::cell::RefCell<Vec<OutlineRow>>, // row, page, depth, path
@@ -99,13 +103,83 @@ impl Sidebar {
                 .justify(gtk::Justification::Center)
                 .build(),
         ));
-        stack.add_titled_with_icon(
+        // Annotations pane: "Bookmarks / Highlights" tabs (spec 2.7).
+        let highlights_list = gtk::ListBox::builder()
+            .css_classes(["navigation-sidebar"])
+            .build();
+        highlights_list.set_placeholder(Some(
+            &gtk::Label::builder()
+                .label("No highlights.\nSelect text and pick a color.")
+                .css_classes(["dim-label"])
+                .margin_top(24)
+                .justify(gtk::Justification::Center)
+                .build(),
+        ));
+        let filter_box = gtk::Box::builder()
+            .spacing(6)
+            .margin_start(8)
+            .margin_end(8)
+            .margin_top(6)
+            .margin_bottom(6)
+            .halign(gtk::Align::Center)
+            .build();
+        let all = gtk::ToggleButton::builder()
+            .label("All")
+            .active(true)
+            .css_classes(["flat", "caption"])
+            .tooltip_text("Show all colors")
+            .build();
+        filter_box.append(&all);
+        let mut filter_buttons = vec![all.clone()];
+        for c in folio_core::models::HighlightColor::ALL {
+            let t = gtk::ToggleButton::builder()
+                .width_request(18)
+                .height_request(18)
+                .valign(gtk::Align::Center)
+                .tooltip_text(format!(
+                    "Only {}",
+                    super::annot::color_name(c).to_lowercase()
+                ))
+                .css_classes(["folio-dot", &format!("folio-dot-{}", c.as_str())])
+                .group(&all)
+                .build();
+            t.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Filter: {}",
+                super::annot::color_name(c)
+            ))]);
+            filter_box.append(&t);
+            filter_buttons.push(t);
+        }
+        let hl_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        hl_box.append(&filter_box);
+        hl_box.append(
+            &gtk::ScrolledWindow::builder()
+                .child(&highlights_list)
+                .vexpand(true)
+                .build(),
+        );
+        let annot_stack = gtk::Stack::new();
+        annot_stack.add_titled(
             &gtk::ScrolledWindow::builder()
                 .child(&bookmarks_list)
                 .vexpand(true)
                 .build(),
-            Some("annotations"),
+            Some("bookmarks"),
             "Bookmarks",
+        );
+        annot_stack.add_titled(&hl_box, Some("highlights"), "Highlights");
+        let annot_switcher = gtk::StackSwitcher::builder()
+            .stack(&annot_stack)
+            .halign(gtk::Align::Center)
+            .margin_top(6)
+            .build();
+        let annot_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        annot_box.append(&annot_switcher);
+        annot_box.append(&annot_stack);
+        stack.add_titled_with_icon(
+            &annot_box,
+            Some("annotations"),
+            "Notes",
             "user-bookmarks-symbolic",
         );
 
@@ -151,6 +225,9 @@ impl Sidebar {
             thumbs_model,
             thumbs_sel,
             bookmarks_list,
+            highlights_list,
+            highlight_ids: Default::default(),
+            filter_buttons,
             search_list,
             search_notice,
             rows: Default::default(),
@@ -169,6 +246,10 @@ impl Sidebar {
         while let Some(c) = self.bookmarks_list.first_child() {
             self.bookmarks_list.remove(&c);
         }
+        while let Some(c) = self.highlights_list.first_child() {
+            self.highlights_list.remove(&c);
+        }
+        self.highlight_ids.borrow_mut().clear();
         while let Some(c) = self.search_list.first_child() {
             self.search_list.remove(&c);
         }
@@ -301,6 +382,38 @@ pub fn connect(r: &Rc<Reader>) {
                 r.go_to(p, None, true);
             }
         });
+    // Highlights: jump on activation; color filter.
+    let w = Rc::downgrade(r);
+    r.sidebar
+        .highlights_list
+        .connect_row_activated(move |_, row| {
+            let Some(r) = w.upgrade() else { return };
+            let id = r
+                .sidebar
+                .highlight_ids
+                .borrow()
+                .get(row.index() as usize)
+                .cloned();
+            if let Some(id) = id {
+                r.jump_to_highlight(&id);
+            }
+        });
+    for (i, b) in r.sidebar.filter_buttons.iter().enumerate() {
+        let w = Rc::downgrade(r);
+        b.connect_toggled(move |b| {
+            if !b.is_active() {
+                return;
+            }
+            if let Some(r) = w.upgrade() {
+                r.state.borrow_mut().annots.filter = if i == 0 {
+                    None
+                } else {
+                    Some(folio_core::models::HighlightColor::ALL[i - 1])
+                };
+                r.sidebar_highlights();
+            }
+        });
+    }
     let w = Rc::downgrade(r);
     r.sidebar.search_list.connect_row_activated(move |_, row| {
         if let Some(r) = w.upgrade() {
@@ -420,9 +533,84 @@ impl Reader {
                     r2.canvas.queue_draw();
                 });
             });
+            let edit = gtk::Button::builder()
+                .icon_name("document-edit-symbolic")
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .tooltip_text("Rename Bookmark")
+                .build();
+            let (id, title) = (b.id.clone(), b.title.clone());
+            let w = self.ctx().reader.borrow().as_ref().map(Rc::downgrade);
+            edit.connect_clicked(move |_| {
+                if let Some(r) = w.as_ref().and_then(|w| w.upgrade()) {
+                    r.rename_bookmark_dialog(&id, &title);
+                }
+            });
+            row.add_suffix(&edit);
             row.add_suffix(&del);
             self.sidebar.bookmarks_list.append(&row);
         }
+    }
+
+    pub fn reload_bookmarks(self: &Rc<Self>) {
+        let Some(book) = self.state.borrow().book.as_ref().map(|b| b.id.clone()) else {
+            return;
+        };
+        let r = self.clone();
+        glib::spawn_future_local(async move {
+            let list = r
+                .ctx()
+                .db
+                .call(move |l| l.bookmarks(&book, false).unwrap_or_default())
+                .await;
+            r.state.borrow_mut().bookmarks = list;
+            r.sidebar_bookmarks();
+            r.update_page_indicator();
+            r.canvas.queue_draw();
+        });
+    }
+
+    pub fn rename_bookmark_dialog(self: &Rc<Self>, id: &str, title: &str) {
+        let entry = gtk::Entry::builder()
+            .text(title)
+            .activates_default(true)
+            .build();
+        let d = adw::AlertDialog::builder()
+            .heading("Rename Bookmark")
+            .extra_child(&entry)
+            .build();
+        d.add_response("cancel", "Cancel");
+        d.add_response("save", "Rename");
+        d.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("save"));
+        d.set_close_response("cancel");
+        let w = Rc::downgrade(self);
+        let id = id.to_string();
+        d.connect_response(Some("save"), move |_, _| {
+            let Some(r) = w.upgrade() else { return };
+            let t = entry.text().trim().to_string();
+            if t.is_empty() {
+                return;
+            }
+            let Some(book) = r.state.borrow().book.as_ref().map(|b| b.id.clone()) else {
+                return;
+            };
+            let id = id.clone();
+            let r2 = r.clone();
+            glib::spawn_future_local(async move {
+                let list = r2
+                    .ctx()
+                    .db
+                    .call(move |l| {
+                        let _ = l.rename_bookmark(&id, &t);
+                        l.bookmarks(&book, false).unwrap_or_default()
+                    })
+                    .await;
+                r2.state.borrow_mut().bookmarks = list;
+                r2.sidebar_bookmarks();
+            });
+        });
+        d.present(Some(&self.ctx().window));
     }
 
     /// Highlight the current chapter and current thumbnail.

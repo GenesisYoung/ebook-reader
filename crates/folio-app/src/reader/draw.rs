@@ -36,8 +36,21 @@ impl Reader {
         let dark = self.ctx().effective_theme() == "dark";
         for p in st.layout.visible_pages(&view) {
             let r = st.layout.rects[p].unwrap();
-            self.draw_page(s, &st, p, &r, &view);
+            if self.page_has_light_highlights(&st, p, dark) {
+                // Multiply blend: bottom = page, top = highlight fills (spec 2.7).
+                s.push_blend(gtk::gsk::BlendMode::Multiply);
+                self.draw_page(s, &st, p, &r, &view);
+                s.pop();
+                self.draw_highlight_fills(s, &st, p, &r, dark);
+                s.pop();
+            } else {
+                self.draw_page(s, &st, p, &r, &view);
+                if dark {
+                    self.draw_highlight_fills(s, &st, p, &r, dark);
+                }
+            }
             self.draw_overlays(s, &st, p, &r, dark);
+            self.draw_highlight_marks(s, &st, p, &r);
         }
     }
 

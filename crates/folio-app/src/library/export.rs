@@ -190,6 +190,11 @@ pub fn json_import(ctx: &Rc<Ctx>) {
                         st.books_added, st.records_written
                     ));
                     c.library().refresh();
+                    let r = c.reader();
+                    if r.is_open() {
+                        r.reload_annotations();
+                        r.reload_bookmarks();
+                    }
                 }
                 Err(e) => c.error_dialog("Import failed", &e),
             }

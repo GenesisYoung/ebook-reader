@@ -452,6 +452,7 @@ dependencies = [
  "glib",
  "gtk4",
  "libadwaita",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "tracing",

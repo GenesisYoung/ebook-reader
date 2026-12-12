@@ -1,5 +1,6 @@
 //! Reader view: toolbar, sidebar, page canvas, and the per-book state.
 
+mod annot;
 pub mod canvas;
 mod draw;
 mod input;
@@ -113,6 +114,7 @@ pub struct State {
     pub links: HashMap<usize, Rc<Vec<Link>>>,
     pub text_pending: HashSet<usize>,
     pub bookmarks: Vec<Bookmark>,
+    pub annots: annot::Annots,
     pub search: search::SearchState,
     pub selection: Option<Selection>,
     pub pixel_theme: PixelTheme,
@@ -149,6 +151,7 @@ impl State {
             links: HashMap::new(),
             text_pending: HashSet::new(),
             bookmarks: Vec::new(),
+            annots: annot::Annots::default(),
             search: search::SearchState::default(),
             selection: None,
             pixel_theme: PixelTheme::None,
@@ -204,6 +207,9 @@ pub struct Reader {
     pub tx: async_channel::Sender<Msg>,
     pub reveal_timeout: RefCell<Option<glib::SourceId>>,
     pub focus_mode: Cell<bool>,
+    /// Floating menu for selections and highlights (parented to the canvas).
+    pub annot_popover: gtk::Popover,
+    pub sel_menu_pending: Cell<bool>,
 }
 
 impl Reader {
@@ -355,6 +361,12 @@ impl Reader {
         toolbar.set_content(Some(&split));
 
         let settings = ctx.settings.borrow().clone();
+        let annot_popover = gtk::Popover::builder()
+            .has_arrow(true)
+            .autohide(true)
+            .position(gtk::PositionType::Top)
+            .build();
+        annot_popover.set_parent(&canvas);
         let reader = Rc::new(Reader {
             ctx: Rc::downgrade(ctx),
             widget: toolbar,
@@ -373,6 +385,8 @@ impl Reader {
             tx,
             reveal_timeout: RefCell::new(None),
             focus_mode: Cell::new(false),
+            annot_popover,
+            sel_menu_pending: Cell::new(false),
         });
 
         // Message pump from render thread.
@@ -524,7 +538,7 @@ impl Reader {
         glib::spawn_future_local(async move {
             let ctx = r.ctx();
             let b2 = book.clone();
-            let (view, progress, bookmarks) = ctx
+            let (view, progress, bookmarks, highlights, notes) = ctx
                 .db
                 .call(move |l| {
                     let _ = l.touch_opened(&id2);
@@ -536,6 +550,8 @@ impl Reader {
                         l.view_state_or_default(&b2).ok(),
                         l.progress(&id2).ok().flatten(),
                         l.bookmarks(&id2, false).unwrap_or_default(),
+                        l.highlights(&id2, false).unwrap_or_default(),
+                        l.notes(&id2).unwrap_or_default(),
                     )
                 })
                 .await;
@@ -562,6 +578,7 @@ impl Reader {
             r.relayout();
             r.restore_position(pos);
             r.sidebar_populate();
+            r.set_annotations(&id, highlights, notes);
             r.search_reset();
             r.update_page_indicator();
             r.maybe_start_autocrop();
@@ -618,11 +635,13 @@ impl Reader {
         st.links.clear();
         st.text_pending.clear();
         st.selection = None;
+        st.annots = annot::Annots::default();
         st.thumbs.clear();
         st.thumbs_pending.clear();
         st.search = search::SearchState::default();
         st.password = None;
         drop(st);
+        self.annot_popover.popdown();
         self.sidebar.clear();
     }
 
@@ -826,6 +845,7 @@ impl Reader {
             }
         }
         self.request_visible();
+        self.request_highlight_text();
         self.update_page_indicator();
         self.schedule_save();
         self.canvas.queue_draw();

@@ -81,11 +81,56 @@ pub fn install(r: &Rc<Reader>) {
             Key::Page_Up => r.next_screen(-1),
             Key::Home => r.first_last(false),
             Key::End => r.first_last(true),
+            _ if r.annot_key(key) => {}
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
     });
     r.canvas.add_controller(keys);
+
+    // The annotation popover takes keyboard focus; keep 1–5 / Delete working there.
+    let pkeys = gtk::EventControllerKey::new();
+    pkeys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let w = Rc::downgrade(r);
+    pkeys.connect_key_pressed(move |_, key, _, mods| {
+        let Some(r) = w.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        use gtk::gdk::ModifierType as M;
+        // App accels are not delivered while the popover holds focus.
+        if mods & (M::CONTROL_MASK | M::SHIFT_MASK | M::ALT_MASK) == M::CONTROL_MASK | M::SHIFT_MASK
+        {
+            let action = match key.to_lower() {
+                gtk::gdk::Key::h => "win.highlight",
+                gtk::gdk::Key::n => "win.add-note",
+                _ => return glib::Propagation::Proceed,
+            };
+            let _ = r.canvas.activate_action(action, None);
+            return glib::Propagation::Stop;
+        }
+        if mods.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SHIFT_MASK) || !r.annot_key(key) {
+            return glib::Propagation::Proceed;
+        }
+        glib::Propagation::Stop
+    });
+    r.annot_popover.add_controller(pkeys);
+
+    // Note preview on hover (spec 2.7). Canvas coords are document coords.
+    r.canvas.set_has_tooltip(true);
+    let w = Rc::downgrade(r);
+    r.canvas.connect_query_tooltip(move |_, x, y, kb, tip| {
+        if kb {
+            return false;
+        }
+        let Some(r) = w.upgrade() else { return false };
+        match r.note_tooltip(x as f64, y as f64) {
+            Some(t) => {
+                tip.set_text(Some(&t));
+                true
+            }
+            None => false,
+        }
+    });
 
     // Scroll: Ctrl+wheel zoom at pointer; paginated over-scroll page turn; horizontal swipe.
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
@@ -236,6 +281,28 @@ pub fn install(r: &Rc<Reader>) {
                 r.click(x, y);
                 r.canvas.queue_draw();
             }
+        } else if let Some((x, y)) = g.start_point() {
+            // Text selected → floating highlight menu (spec 2.7).
+            let has = r
+                .state
+                .borrow()
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.range.is_some());
+            if !has && r.state.borrow().selection.is_some() {
+                // Page text still loading: show the menu once it arrives.
+                r.sel_menu_pending.set(true);
+            }
+            if has {
+                let head = r
+                    .state
+                    .borrow()
+                    .selection
+                    .as_ref()
+                    .map(|s| s.head)
+                    .unwrap_or((x + dx, y + dy));
+                r.show_selection_menu(head.0, head.1);
+            }
         }
     });
     r.canvas.add_controller(drag);
@@ -258,6 +325,7 @@ pub fn install(r: &Rc<Reader>) {
 impl Reader {
     /// Canvas coordinates are document coordinates (canvas is the scrolled child).
     fn selection_begin(&self, x: f64, y: f64) {
+        self.sel_menu_pending.set(false);
         let page = self.state.borrow().layout.page_at(x, y);
         let Some(page) = page else {
             self.state.borrow_mut().selection = None;
@@ -290,7 +358,7 @@ impl Reader {
         self.recompute_selection();
     }
 
-    pub fn selection_text_arrived(&self, page: usize) {
+    pub fn selection_text_arrived(self: &Rc<Self>, page: usize) {
         if self
             .state
             .borrow()
@@ -299,6 +367,18 @@ impl Reader {
             .is_some_and(|s| s.page == page)
         {
             self.recompute_selection();
+            let ready = self
+                .state
+                .borrow()
+                .selection
+                .as_ref()
+                .and_then(|s| s.range.map(|_| s.head));
+            if self.sel_menu_pending.get() {
+                if let Some(head) = ready {
+                    self.sel_menu_pending.set(false);
+                    self.show_selection_menu(head.0, head.1);
+                }
+            }
         }
         self.canvas.queue_draw();
     }
@@ -365,7 +445,14 @@ impl Reader {
         self.canvas.set_cursor_from_name(Some(cursor));
     }
 
-    fn click(&self, x: f64, y: f64) {
+    fn click(self: &Rc<Self>, x: f64, y: f64) {
+        if let Some(id) = self.highlight_at(x, y) {
+            self.show_highlight_menu(&id, x, y);
+            return;
+        }
+        if self.state.borrow_mut().annots.active.take().is_some() {
+            self.canvas.queue_draw();
+        }
         match self.link_at(x, y) {
             Some(LinkTarget::Page { page, y }) => self.go_to(page, y, true),
             Some(LinkTarget::Uri(u)) => {
@@ -431,8 +518,55 @@ impl Reader {
     }
 
     /// Escape: selection → search → full screen / focus (spec 2.8.3).
+    /// 1–5 with a selection → highlight in that color (spec 2.8.4);
+    /// Delete with an active highlight → delete it. Returns whether handled.
+    pub fn annot_key(self: &Rc<Self>, key: gtk::gdk::Key) -> bool {
+        use gtk::gdk::Key;
+        match key {
+            Key::_1
+            | Key::_2
+            | Key::_3
+            | Key::_4
+            | Key::_5
+            | Key::KP_1
+            | Key::KP_2
+            | Key::KP_3
+            | Key::KP_4
+            | Key::KP_5 => {
+                let has_sel = self
+                    .state
+                    .borrow()
+                    .selection
+                    .as_ref()
+                    .is_some_and(|s| s.range.is_some());
+                let active = self.state.borrow().annots.active.clone();
+                let n = key.to_unicode().and_then(|c| c.to_digit(10)).unwrap_or(1) as usize;
+                let c = folio_core::models::HighlightColor::ALL[n.clamp(1, 5) - 1];
+                if has_sel {
+                    self.highlight_selection(Some(c), None);
+                } else if let Some(id) = active {
+                    self.set_highlight_color(&id, c);
+                } else {
+                    return false;
+                }
+                true
+            }
+            Key::Delete | Key::KP_Delete => {
+                let Some(id) = self.state.borrow().annots.active.clone() else {
+                    return false;
+                };
+                self.delete_highlight(&id);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn escape(&self) {
-        if self.state.borrow().selection.is_some() {
+        if self.state.borrow_mut().annots.active.take().is_some() {
+            self.annot_popover.popdown();
+            self.canvas.queue_draw();
+        } else if self.state.borrow().selection.is_some() {
             self.state.borrow_mut().selection = None;
             self.canvas.queue_draw();
         } else if self.search_bar.is_search_mode() {
