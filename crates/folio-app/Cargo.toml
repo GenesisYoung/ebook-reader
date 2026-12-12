@@ -1,0 +1,50 @@
+[package]
+name = "folio-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Folio — read PDF books comfortably"
+default-run = "folio"
+
+[[bin]]
+name = "folio"
+path = "src/main.rs"
+
+[dependencies]
+folio-core.workspace = true
+folio-render.workspace = true
+gtk.workspace = true
+adw.workspace = true
+glib.workspace = true
+gio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+async-channel.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[package.metadata.deb]
+name = "folio"
+maintainer = "Genesis Young"
+copyright = "2026 Genesis Young"
+license-file = ["../../target/deb-assets/copyright", "0"]
+extended-description = "Folio is a desktop reader focused on PDF books, scanned and text, with auto margin cropping, eye-friendly themes, and bookmarks."
+section = "graphics"
+priority = "optional"
+depends = "$auto, libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)"
+maintainer-scripts = "../../packaging/debian/"
+assets = [
+    ["target/release/folio", "usr/bin/folio", "755"],
+    ["../../vendor/pdfium/lib/libpdfium.so", "usr/lib/folio/libpdfium.so", "644"],
+    ["../../data/dev.genesisyoung.Folio.desktop", "usr/share/applications/dev.genesisyoung.Folio.desktop", "644"],
+    ["../../data/dev.genesisyoung.Folio.metainfo.xml", "usr/share/metainfo/dev.genesisyoung.Folio.metainfo.xml", "644"],
+    ["../../data/dev.genesisyoung.Folio.gschema.xml", "usr/share/glib-2.0/schemas/dev.genesisyoung.Folio.gschema.xml", "644"],
+    ["../../data/icons/hicolor/scalable/apps/dev.genesisyoung.Folio.svg", "usr/share/icons/hicolor/scalable/apps/dev.genesisyoung.Folio.svg", "644"],
+    ["../../target/deb-assets/copyright", "usr/share/doc/folio/copyright", "644"],
+    ["../../data/icons/hicolor/symbolic/apps/dev.genesisyoung.Folio-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/dev.genesisyoung.Folio-symbolic.svg", "644"],
+]
