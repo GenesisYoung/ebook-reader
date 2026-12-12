@@ -422,7 +422,13 @@ impl LibraryView {
         };
         let v = self.clone();
         glib::spawn_future_local(async move {
-            let list = ctx.db.call(|l| l.library().unwrap_or_default()).await;
+            let list = ctx
+                .db
+                .call(|l| {
+                    let _ = l.refresh_missing();
+                    l.library().unwrap_or_default()
+                })
+                .await;
             *v.entries.borrow_mut() = list;
             v.rebuild();
             v.log_ready_on_paint();

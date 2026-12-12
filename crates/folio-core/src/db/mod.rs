@@ -331,6 +331,35 @@ impl Library {
         Ok(())
     }
 
+    /// Re-check every stored location on disk and update `is_missing`
+    /// (spec 2.13: missing files show a badge in the library). Returns the
+    /// number of locations whose flag changed.
+    pub fn refresh_missing(&self) -> rusqlite::Result<usize> {
+        let rows: Vec<(i64, String, bool)> = {
+            let mut st = self
+                .conn
+                .prepare("SELECT id, path, is_missing FROM book_locations")?;
+            let v = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))?
+                .collect::<Result<_, _>>()?;
+            v
+        };
+        let mut changed = 0;
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, path, was_missing) in rows {
+            let missing = !std::path::Path::new(&path).is_file();
+            if missing != was_missing {
+                tx.execute(
+                    "UPDATE book_locations SET is_missing=?2 WHERE id=?1",
+                    params![id, missing as i64],
+                )?;
+                changed += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     // ---------- progress ----------
 
     pub fn progress(&self, book_id: &str) -> rusqlite::Result<Option<Progress>> {
@@ -867,6 +896,26 @@ mod tests {
         assert!(!e.missing);
         lib.soft_delete_book(&b.id).unwrap();
         assert!(lib.library().unwrap().is_empty());
+    }
+
+    #[test]
+    fn refresh_missing_tracks_files_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("book.pdf");
+        std::fs::write(&f, b"%PDF-1.4").unwrap();
+        let lib = Library::open_in_memory().unwrap();
+        let b = sample_book('m');
+        lib.insert_book(&b).unwrap();
+        let p = f.to_string_lossy().to_string();
+        lib.upsert_location(&b.id, &p, 8, 1).unwrap();
+        assert_eq!(lib.refresh_missing().unwrap(), 0);
+        assert!(!lib.library().unwrap()[0].missing);
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(lib.refresh_missing().unwrap(), 1);
+        assert!(lib.library().unwrap()[0].missing);
+        std::fs::write(&f, b"%PDF-1.4").unwrap();
+        assert_eq!(lib.refresh_missing().unwrap(), 1);
+        assert!(!lib.library().unwrap()[0].missing);
     }
 
     #[test]

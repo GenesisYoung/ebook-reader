@@ -30,6 +30,15 @@ pub fn collect(paths: &[PathBuf]) -> Vec<PathBuf> {
         if hidden && !top {
             return;
         }
+        // Do not follow symlinked directories below the chosen folder (loops).
+        let link_dir = !top
+            && std::fs::symlink_metadata(p)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            && p.is_dir();
+        if link_dir {
+            return;
+        }
         if p.is_dir() {
             if let Ok(rd) = std::fs::read_dir(p) {
                 let mut v: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
@@ -106,7 +115,10 @@ fn mtime_ms(m: &std::fs::Metadata) -> i64 {
 pub fn start(ctx: &Rc<Ctx>, paths: Vec<PathBuf>, open_last: bool) {
     let ctx = ctx.clone();
     glib::spawn_future_local(async move {
-        let files = collect(&paths);
+        // Walk folders off the main thread (large trees must not block the UI).
+        let files = gio::spawn_blocking(move || collect(&paths))
+            .await
+            .unwrap_or_default();
         let lib = ctx.library();
         let show_progress = files.len() > 1;
         let cancelled = Rc::new(Cell::new(false));
@@ -152,15 +164,22 @@ pub fn start(ctx: &Rc<Ctx>, paths: Vec<PathBuf>, open_last: bool) {
         if files.len() == 1 && already == 1 && !open_last {
             ctx.toast("Already in library");
         } else if files.len() > 1 {
-            ctx.toast(&format!(
+            let mut msg = format!(
                 "Imported {added} book(s); {already} already in library; {} failed",
                 failed.len()
-            ));
+            );
+            if cancelled.get() {
+                msg = format!("Import cancelled. {msg}");
+            }
+            ctx.toast(&msg);
+        } else if files.is_empty() {
+            ctx.toast("No PDF files found");
         }
         if failed.len() == 1 && files.len() == 1 {
             ctx.error_dialog("Unable to open this PDF", &failed[0].1);
         }
-        if open_last {
+        // Open the book only for a single-file open, not after a folder import.
+        if open_last && files.len() == 1 {
             if let Some(id) = last {
                 ctx.reader().open_book_id(&id);
             }
@@ -445,4 +464,36 @@ pub fn locate(ctx: &Rc<Ctx>, book: Book) {
         });
     });
     d.present(Some(&ctx.window));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect;
+    use std::fs;
+
+    /// Spec 2.1: recursive, `.pdf` case-insensitive, hidden files and files
+    /// under 1 KB ignored; symlinked directories are not followed (loops).
+    #[test]
+    fn folder_collection_rules() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let big = vec![b'x'; 2048];
+        fs::create_dir_all(root.join("sub/deeper")).unwrap();
+        fs::create_dir_all(root.join(".hidden")).unwrap();
+        fs::write(root.join("a.pdf"), &big).unwrap();
+        fs::write(root.join("B.PDF"), &big).unwrap();
+        fs::write(root.join("sub/deeper/c.Pdf"), &big).unwrap();
+        fs::write(root.join("small.pdf"), b"%PDF-1.4 tiny").unwrap();
+        fs::write(root.join(".dot.pdf"), &big).unwrap();
+        fs::write(root.join(".hidden/d.pdf"), &big).unwrap();
+        fs::write(root.join("notes.txt"), &big).unwrap();
+        std::os::unix::fs::symlink(root, root.join("sub/loop")).unwrap();
+        let got: Vec<String> = collect(&[root.to_path_buf()])
+            .iter()
+            .map(|p| p.strip_prefix(root).unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(got, ["B.PDF", "a.pdf", "sub/deeper/c.Pdf"]);
+        // An explicitly chosen file is taken as is (its header is checked later).
+        assert_eq!(collect(&[root.join("small.pdf")]).len(), 1);
+    }
 }
