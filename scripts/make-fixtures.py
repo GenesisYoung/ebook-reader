@@ -68,7 +68,7 @@ def make_scanned(path, pages=500, size=(2480, 3508), quality=85):
             d.rectangle(box, fill=8)
         if np is not None:
             a = np.asarray(img, dtype=np.int16)
-            noise = np.random.default_rng(i).normal(0, 9, a.shape).astype(np.int16)
+            noise = np.random.default_rng(i).normal(0, 1.3, a.shape).astype(np.int16)
             img = Image.fromarray(np.clip(a + noise, 0, 255).astype("uint8"), "L")
         jp = os.path.join(tmpdir, f"{i:04d}.jpg")
         img.save(jp, "JPEG", quality=quality)

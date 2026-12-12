@@ -96,7 +96,9 @@ pub struct PdfiumBackend {
 
 fn utf16_to_string(buf: &[u8]) -> String {
     let u: Vec<u16> = buf
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .take_while(|&c| c != 0)
         .collect();
@@ -232,16 +234,13 @@ impl PdfiumBackend {
         let mut cur = unsafe { b.FPDFBookmark_GetFirstChild(raw, parent) };
         while !cur.is_null() && *budget > 0 {
             *budget -= 1;
-            let title = read_utf16(|buf, len| unsafe {
-                b.FPDFBookmark_GetTitle(cur, buf, len as _) as u64
-            })
-            .unwrap_or_default();
+            let title =
+                read_utf16(|buf, len| unsafe { b.FPDFBookmark_GetTitle(cur, buf, len as _) })
+                    .unwrap_or_default();
             let mut dest = unsafe { b.FPDFBookmark_GetDest(raw, cur) };
             if dest.is_null() {
                 let action = unsafe { b.FPDFBookmark_GetAction(cur) };
-                if !action.is_null()
-                    && unsafe { b.FPDFAction_GetType(action) } as u64 == PDFACTION_GOTO
-                {
+                if !action.is_null() && unsafe { b.FPDFAction_GetType(action) } == PDFACTION_GOTO {
                     dest = unsafe { b.FPDFAction_GetDest(raw, action) };
                 }
             }
@@ -330,7 +329,9 @@ impl PdfiumBackend {
         }
         if req.grayscale {
             let gray: Vec<u8> = data
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| ((299 * p[2] as u32 + 587 * p[1] as u32 + 114 * p[0] as u32) / 1000) as u8)
                 .collect();
             return Ok(Bitmap {
@@ -343,7 +344,9 @@ impl PdfiumBackend {
         if preserve {
             // Fallback (spec 5.7): large white vector backgrounds → full invert.
             let bright = data
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| {
                     (299 * p[2] as u32 + 587 * p[1] as u32 + 114 * p[0] as u32) / 1000 > 200
                 })
@@ -417,7 +420,7 @@ impl PdfBackend for PdfiumBackend {
             .ok_or_else(|| OpenError::Corrupt("path is not valid UTF-8".into()))?;
         let raw = unsafe { b.FPDF_LoadDocument(p, password) };
         if raw.is_null() {
-            let err = unsafe { b.FPDF_GetLastError() } as u64;
+            let err = unsafe { b.FPDF_GetLastError() };
             return Err(match err {
                 FPDF_ERR_PASSWORD if password.is_some() => OpenError::WrongPassword,
                 FPDF_ERR_PASSWORD => OpenError::PasswordRequired,
@@ -502,9 +505,7 @@ impl PdfBackend for PdfiumBackend {
         let b = self.b();
         (0..self.page_count(doc))
             .map(|i| {
-                read_utf16(|buf, len| unsafe {
-                    b.FPDF_GetPageLabel(raw, i as i32, buf, len as _) as u64
-                })
+                read_utf16(|buf, len| unsafe { b.FPDF_GetPageLabel(raw, i as i32, buf, len as _) })
             })
             .collect()
     }
@@ -515,7 +516,7 @@ impl PdfBackend for PdfiumBackend {
         };
         let b = self.b();
         let get = |tag: &str| {
-            read_utf16(|buf, len| unsafe { b.FPDF_GetMetaText(raw, tag, buf, len as _) as u64 })
+            read_utf16(|buf, len| unsafe { b.FPDF_GetMetaText(raw, tag, buf, len as _) })
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         };

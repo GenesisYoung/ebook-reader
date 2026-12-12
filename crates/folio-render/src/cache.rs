@@ -70,6 +70,9 @@ impl<K: Eq + Hash + Copy, V> LruCache<K, V> {
             &s.value
         })
     }
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.map.keys()
+    }
     pub fn peek(&self, k: &K) -> Option<&V> {
         self.map.get(k).map(|s| &s.value)
     }

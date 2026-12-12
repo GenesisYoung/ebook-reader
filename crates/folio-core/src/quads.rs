@@ -110,7 +110,7 @@ pub fn copy_text(chars: &[CharBox]) -> String {
 pub fn quads_bounds(quads: &[Quad]) -> Option<(f64, f64, f64, f64)> {
     let mut it = quads
         .iter()
-        .flat_map(|q| q.chunks_exact(2).map(|p| (p[0], p[1])));
+        .flat_map(|q| q.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])));
     let (x, y) = it.next()?;
     let mut b = (x, y, x, y);
     for (x, y) in it {

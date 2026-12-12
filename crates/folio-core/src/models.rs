@@ -225,7 +225,7 @@ impl ViewState {
         if self.crop_mode == CropMode::None {
             return None;
         }
-        if page_index % 2 == 0 {
+        if page_index.is_multiple_of(2) {
             self.crop_odd
         } else {
             self.crop_even

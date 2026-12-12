@@ -173,7 +173,10 @@ fn render_bgra_themes_and_crop() {
         (300, 424, 300 * 424 * 4)
     );
     assert_eq!(&bmp.data[0..4], &[255, 255, 255, 255], "white corner");
-    assert!(bmp.data.chunks_exact(4).any(|p| p[0] < 100), "has ink");
+    assert!(
+        bmp.data.as_chunks::<4>().0.iter().any(|p| p[0] < 100),
+        "has ink"
+    );
     let dark = b
         .render(
             doc,
@@ -243,7 +246,9 @@ fn render_bgra_themes_and_crop() {
         .unwrap();
     assert!(
         p.data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[2] as i32 - px[1] as i32 > 60),
         "red chart kept reddish"
     );

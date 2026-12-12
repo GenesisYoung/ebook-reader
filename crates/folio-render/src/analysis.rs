@@ -120,7 +120,9 @@ pub fn cover_png(backend: &mut dyn PdfBackend, doc: DocHandle) -> Option<Vec<u8>
         };
         let non_white = bmp
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] < 245 || p[1] < 245 || p[2] < 245)
             .count();
         let blank = (non_white as f64) < 0.005 * (w * h) as f64;
@@ -144,7 +146,7 @@ pub fn encode_png(bmp: &Bitmap) -> Option<Vec<u8>> {
     for y in 0..bmp.height as usize {
         let row =
             &bmp.data[y * bmp.stride as usize..y * bmp.stride as usize + bmp.width as usize * 4];
-        for p in row.chunks_exact(4) {
+        for p in row.as_chunks::<4>().0 {
             rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
         }
     }

@@ -86,7 +86,7 @@ mod tests {
             right: 712.0,
             top: 992.0,
         };
-        let (w, h) = if rot % 2 == 0 {
+        let (w, h) = if rot.is_multiple_of(2) {
             (c.width(), c.height())
         } else {
             (c.height(), c.width())

@@ -61,7 +61,7 @@ pub fn dim_rgb(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
 }
 
 fn apply_fn(buf: &mut [u8], f: impl Fn(u8, u8, u8) -> (u8, u8, u8)) {
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a == 255 {
             let (r, g, b) = f(px[2], px[1], px[0]);
@@ -179,7 +179,9 @@ mod tests {
         let mut big = vec![255u8; 4 * 1024 * 1024 + 16];
         apply(PixelTheme::Invert, &mut big);
         assert!(big
-            .chunks_exact(4)
-            .all(|p| p == [DARK_LO, DARK_LO, DARK_LO, 255]));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [DARK_LO, DARK_LO, DARK_LO, 255]));
     }
 }
