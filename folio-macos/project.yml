@@ -1,0 +1,97 @@
+name: Folio
+options:
+  bundleIdPrefix: dev.genesisyoung
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+packages:
+  GRDB:
+    url: https://github.com/groue/GRDB.swift.git
+    from: 7.0.0
+  FolioCore:
+    path: Packages/FolioCore
+
+settings:
+  base:
+    ARCHS: arm64
+    SWIFT_VERSION: "5.9"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+
+targets:
+  Folio:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Folio
+        excludes:
+          - "**/*.ci.metal"
+    info:
+      path: Folio/Info.plist
+      properties:
+        CFBundleIdentifier: dev.genesisyoung.Folio
+        CFBundleName: Folio
+        CFBundleDisplayName: Folio
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "14.0"
+        NSPrincipalClass: NSApplication
+        NSHighResolutionCapable: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: PDF Document
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.adobe.pdf
+    entitlements:
+      path: Folio/Folio.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.genesisyoung.Folio
+        CODE_SIGN_ENTITLEMENTS: Folio/Folio.entitlements
+        INFOPLIST_FILE: Folio/Info.plist
+        SWIFT_STRICT_CONCURRENCY: minimal
+    dependencies:
+      - package: FolioCore
+      - package: GRDB
+        product: GRDB
+
+  FolioTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: FolioTests
+    dependencies:
+      - target: Folio
+      - package: FolioCore
+
+  FolioUITests:
+    type: bundle.ui-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: FolioUITests
+    dependencies:
+      - target: Folio
+
+schemes:
+  Folio:
+    build:
+      targets:
+        Folio: all
+        FolioTests: [test]
+        FolioUITests: [test]
+    test:
+      targets:
+        - FolioTests
+        - FolioUITests
