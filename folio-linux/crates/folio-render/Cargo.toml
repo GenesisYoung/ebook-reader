@@ -1,0 +1,18 @@
+[package]
+name = "folio-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+folio-core.workspace = true
+pdfium-render.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+png = "0.17"
+
+[dev-dependencies]
+tempfile = "3"
+serde_json.workspace = true

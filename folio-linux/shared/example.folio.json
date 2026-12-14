@@ -1,0 +1,70 @@
+{
+  "format": "folio-annotations",
+  "version": 1,
+  "exported_at": 1797043200000,
+  "app": { "name": "Folio", "platform": "macos", "version": "1.0.0" },
+  "device_id": "0b6f1c52-7a3e-4f0e-9c1d-2e8b5a4f6d70",
+  "books": [
+    {
+      "book_id": "c1f1ba7af5ca43cc676005e7316fceb96cb35c437956df172ebad5511884a436",
+      "title": "Computer Systems: A Programmer's Perspective",
+      "author": "Randal E. Bryant",
+      "page_count": 512,
+      "file_size": 209715200,
+      "is_scanned": true,
+      "added_at": 1796000000000,
+      "updated_at": 1797040000000,
+      "deleted_at": null,
+      "progress": {
+        "page_index": 141,
+        "offset_in_page": 0.25,
+        "fraction": 0.2759,
+        "device_id": "0b6f1c52-7a3e-4f0e-9c1d-2e8b5a4f6d70",
+        "updated_at": 1797042000000
+      },
+      "view_state": {
+        "layout_mode": "continuous",
+        "cover_offset": true,
+        "zoom_mode": "fit_width",
+        "zoom_scale": 1.0,
+        "rotation": 0,
+        "crop_mode": "auto",
+        "crop_odd":  { "x": 0.081, "y": 0.062, "w": 0.842, "h": 0.876 },
+        "crop_even": { "x": 0.077, "y": 0.060, "w": 0.846, "h": 0.880 },
+        "updated_at": 1797041000000
+      },
+      "bookmarks": [
+        {
+          "id": "6a1d2f3e-4b5c-4d6e-8f70-1a2b3c4d5e6f",
+          "page_index": 37,
+          "title": "Chapter 2 Representing and Manipulating Information",
+          "created_at": 1796100000000,
+          "updated_at": 1796100000000,
+          "deleted_at": null
+        }
+      ],
+      "highlights": [
+        {
+          "id": "3f2b8c1e-9d4a-4f7e-8b21-6a0c5d9e7f13",
+          "page_index": 141,
+          "quads": [
+            [72.0, 640.5, 523.2, 640.5, 72.0, 626.1, 523.2, 626.1],
+            [72.0, 622.4, 301.8, 622.4, 72.0, 608.0, 301.8, 608.0]
+          ],
+          "selected_text": "The principle of locality states that programs tend to reference data items that are near other recently referenced data items",
+          "color": "yellow",
+          "created_at": 1796200000000,
+          "updated_at": 1796200000000,
+          "deleted_at": null,
+          "note": {
+            "id": "9e8d7c6b-5a49-4382-a1b0-c9d8e7f6a5b4",
+            "body": "Temporal locality + spatial locality.\nCompare with the caches in Chapter 6.",
+            "created_at": 1796200500000,
+            "updated_at": 1796200500000,
+            "deleted_at": null
+          }
+        }
+      ]
+    }
+  ]
+}

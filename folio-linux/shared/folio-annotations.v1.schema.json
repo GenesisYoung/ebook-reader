@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://folio.genesisyoung.dev/schemas/folio-annotations.v1.schema.json",
+  "title": "Folio annotations export, version 1",
+  "type": "object",
+  "required": ["format", "version", "exported_at", "app", "device_id", "books"],
+  "properties": {
+    "format": { "const": "folio-annotations" },
+    "version": { "const": 1 },
+    "exported_at": { "$ref": "#/$defs/ms" },
+    "app": {
+      "type": "object",
+      "required": ["name", "platform", "version"],
+      "properties": {
+        "name": { "type": "string" },
+        "platform": { "enum": ["macos", "linux"] },
+        "version": { "type": "string" }
+      }
+    },
+    "device_id": { "$ref": "#/$defs/uuid" },
+    "books": { "type": "array", "items": { "$ref": "#/$defs/book" } }
+  },
+  "$defs": {
+    "ms": { "type": "integer", "minimum": 0 },
+    "ms_or_null": { "type": ["integer", "null"], "minimum": 0 },
+    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+    "crop": {
+      "type": ["object", "null"],
+      "required": ["x", "y", "w", "h"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 },
+        "w": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+      }
+    },
+    "book": {
+      "type": "object",
+      "required": ["book_id", "title", "author", "page_count", "file_size", "is_scanned", "added_at", "updated_at", "deleted_at", "progress", "view_state", "bookmarks", "highlights"],
+      "properties": {
+        "book_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "title": { "type": "string" },
+        "author": { "type": ["string", "null"] },
+        "page_count": { "type": "integer", "minimum": 1 },
+        "file_size": { "type": "integer", "minimum": 1 },
+        "is_scanned": { "type": "boolean" },
+        "added_at": { "$ref": "#/$defs/ms" },
+        "updated_at": { "$ref": "#/$defs/ms" },
+        "deleted_at": { "$ref": "#/$defs/ms_or_null" },
+        "progress": {
+          "type": ["object", "null"],
+          "required": ["page_index", "offset_in_page", "fraction", "device_id", "updated_at"],
+          "properties": {
+            "page_index": { "type": "integer", "minimum": 0 },
+            "offset_in_page": { "type": "number", "minimum": 0, "exclusiveMaximum": 1 },
+            "fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+            "device_id": { "$ref": "#/$defs/uuid" },
+            "updated_at": { "$ref": "#/$defs/ms" }
+          }
+        },
+        "view_state": {
+          "type": ["object", "null"],
+          "required": ["layout_mode", "cover_offset", "zoom_mode", "zoom_scale", "rotation", "crop_mode", "crop_odd", "crop_even", "updated_at"],
+          "properties": {
+            "layout_mode": { "enum": ["single", "spread", "continuous"] },
+            "cover_offset": { "type": "boolean" },
+            "zoom_mode": { "enum": ["fit_width", "fit_page", "custom"] },
+            "zoom_scale": { "type": "number", "minimum": 0.1, "maximum": 8.0 },
+            "rotation": { "enum": [0, 90, 180, 270] },
+            "crop_mode": { "enum": ["none", "auto", "manual"] },
+            "crop_odd": { "$ref": "#/$defs/crop" },
+            "crop_even": { "$ref": "#/$defs/crop" },
+            "updated_at": { "$ref": "#/$defs/ms" }
+          }
+        },
+        "bookmarks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "page_index", "title", "created_at", "updated_at", "deleted_at"],
+            "properties": {
+              "id": { "$ref": "#/$defs/uuid" },
+              "page_index": { "type": "integer", "minimum": 0 },
+              "title": { "type": "string" },
+              "created_at": { "$ref": "#/$defs/ms" },
+              "updated_at": { "$ref": "#/$defs/ms" },
+              "deleted_at": { "$ref": "#/$defs/ms_or_null" }
+            }
+          }
+        },
+        "highlights": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "page_index", "quads", "selected_text", "color", "created_at", "updated_at", "deleted_at", "note"],
+            "properties": {
+              "id": { "$ref": "#/$defs/uuid" },
+              "page_index": { "type": "integer", "minimum": 0 },
+              "quads": {
+                "type": "array",
+                "items": { "type": "array", "items": { "type": "number" }, "minItems": 8, "maxItems": 8 }
+              },
+              "selected_text": { "type": "string" },
+              "color": { "enum": ["yellow", "green", "blue", "pink", "purple"] },
+              "created_at": { "$ref": "#/$defs/ms" },
+              "updated_at": { "$ref": "#/$defs/ms" },
+              "deleted_at": { "$ref": "#/$defs/ms_or_null" },
+              "note": {
+                "type": ["object", "null"],
+                "required": ["id", "body", "created_at", "updated_at", "deleted_at"],
+                "properties": {
+                  "id": { "$ref": "#/$defs/uuid" },
+                  "body": { "type": "string", "maxLength": 10000 },
+                  "created_at": { "$ref": "#/$defs/ms" },
+                  "updated_at": { "$ref": "#/$defs/ms" },
+                  "deleted_at": { "$ref": "#/$defs/ms_or_null" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
