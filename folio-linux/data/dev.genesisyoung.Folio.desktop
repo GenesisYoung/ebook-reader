@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Folio
+GenericName=PDF Reader
+Comment=Read PDF books comfortably
+Exec=folio %F
+Icon=dev.genesisyoung.Folio
+Terminal=false
+Categories=Office;Viewer;Literature;GTK;
+MimeType=application/pdf;
+Keywords=pdf;ebook;book;reader;
+StartupNotify=true
+DBusActivatable=false

@@ -1,0 +1,64 @@
+{
+  "consecutive_full": {
+    "max_ms": 39.42,
+    "mean_ms": 31.35,
+    "n": 50,
+    "p50_ms": 30.08,
+    "p95_ms": 36.37
+  },
+  "consecutive_preview": {
+    "max_ms": 28.18,
+    "mean_ms": 20.02,
+    "n": 50,
+    "p50_ms": 19.28,
+    "p95_ms": 25.86
+  },
+  "dark_invert": {
+    "max_ms": 54.79,
+    "mean_ms": 50.19,
+    "n": 10,
+    "p50_ms": 49.89,
+    "p95_ms": 54.79
+  },
+  "drop_caches": false,
+  "file": "shared/fixtures/fixture-scanned-500.pdf",
+  "first_full": {
+    "max_ms": 36.82,
+    "mean_ms": 35.83,
+    "n": 5,
+    "p50_ms": 35.55,
+    "p95_ms": 36.82
+  },
+  "first_preview": {
+    "max_ms": 28.06,
+    "mean_ms": 25.4,
+    "n": 5,
+    "p50_ms": 25.3,
+    "p95_ms": 28.06
+  },
+  "hidpi_2x": {
+    "max_ms": 53.25,
+    "mean_ms": 38.57,
+    "n": 10,
+    "p50_ms": 35.33,
+    "p95_ms": 53.25
+  },
+  "open": {
+    "max_ms": 0.58,
+    "mean_ms": 0.45,
+    "n": 5,
+    "p50_ms": 0.42,
+    "p95_ms": 0.58
+  },
+  "open_plus_first_page": {
+    "max_ms": 65.48,
+    "mean_ms": 61.69,
+    "n": 5,
+    "p50_ms": 61.25,
+    "p95_ms": 65.48
+  },
+  "pages": 500,
+  "pdfium_load_ms": 2.11,
+  "size_bytes": 221935970,
+  "width_px": 1200
+}

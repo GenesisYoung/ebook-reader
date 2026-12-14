@@ -1,0 +1,11 @@
+[package]
+name = "bench_render"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Folio rendering benchmark (spec 5.x risk control / PERF-1, PERF-5)"
+
+[dependencies]
+folio-core = { workspace = true }
+folio-render = { workspace = true }
+serde_json = { workspace = true }

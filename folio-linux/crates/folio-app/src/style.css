@@ -1,0 +1,20 @@
+/* Folio app styles. Highlight colors are fixed by spec 2.7. */
+.folio-dot {
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: 9999px;
+  border: 1px solid alpha(black, 0.25);
+  box-shadow: none;
+}
+.folio-dot:checked, .folio-dot.folio-dot-current {
+  outline: 2px solid @accent_color;
+  outline-offset: 2px;
+}
+.folio-dot-yellow { background: #FFD60A; }
+.folio-dot-green  { background: #30D158; }
+.folio-dot-blue   { background: #64D2FF; }
+.folio-dot-pink   { background: #FF6482; }
+.folio-dot-purple { background: #BF5AF2; }
+.folio-dot:hover  { filter: brightness(1.08); }
+.folio-bar { border-radius: 2px; min-width: 4px; }
