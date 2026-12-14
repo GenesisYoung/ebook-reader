@@ -96,6 +96,8 @@ pub struct Selection {
     pub anchor: (f64, f64),
     pub head: (f64, f64),
     pub range: Option<(usize, usize)>,
+    /// Set by double/triple click: `range` is final, not derived from points.
+    pub fixed: bool,
 }
 
 pub struct State {
@@ -213,6 +215,8 @@ pub struct Reader {
     pub sel_menu_pending: Cell<bool>,
     /// Start of the paginated page-turn fade-in (spec 2.3.1, 2.11).
     pub fade_start: Cell<Option<Instant>>,
+    /// Press count of the current primary click (1 single, 2 double, 3 triple).
+    pub n_press: Cell<i32>,
 }
 
 impl Reader {
@@ -392,6 +396,7 @@ impl Reader {
             annot_popover,
             sel_menu_pending: Cell::new(false),
             fade_start: Cell::new(None),
+            n_press: Cell::new(1),
         });
 
         // Message pump from render thread.

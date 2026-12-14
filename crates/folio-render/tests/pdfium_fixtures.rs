@@ -383,7 +383,7 @@ fn poppler_shows_highlight(orig: &std::path::Path, annotated: &std::path::Path, 
         if pa != pb {
             changed += 1;
             // Yellow over paper: red stays high, blue drops the most.
-            if pb[0] > 200 && pb[2] + 40 < pb[0] {
+            if pb[0] > 200 && u16::from(pb[2]) + 40 < u16::from(pb[0]) {
                 yellow += 1;
             }
         }

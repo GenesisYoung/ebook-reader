@@ -78,6 +78,79 @@ pub fn group_lines(chars: &[CharBox]) -> Vec<Line> {
     lines
 }
 
+/// Character range of the word around `i` (spec 2.8: double-click selects a
+/// word). Letters, digits, `_`, `'` and `’` form words; a CJK ideograph or
+/// kana is a word by itself (no dictionary segmentation); anything else
+/// selects just that character.
+pub fn word_range(chars: &[CharBox], i: usize) -> (usize, usize) {
+    if i >= chars.len() {
+        return (i, i);
+    }
+    let wordy =
+        |c: char| !text::is_cjk(c) && (c.is_alphanumeric() || c == '_' || c == '\'' || c == '’');
+    if !wordy(chars[i].ch) {
+        return (i, i);
+    }
+    let mut a = i;
+    while a > 0 && wordy(chars[a - 1].ch) && chars[a - 1].has_area() {
+        a -= 1;
+    }
+    let mut b = i;
+    while b + 1 < chars.len() && wordy(chars[b + 1].ch) && chars[b + 1].has_area() {
+        b += 1;
+    }
+    (a, b)
+}
+
+/// Character range of the visual line containing `i` (triple-click), using
+/// the same rule as [`group_lines`]; generated characters without area at
+/// the ends are excluded.
+pub fn line_range(chars: &[CharBox], i: usize) -> (usize, usize) {
+    if i >= chars.len() {
+        return (i, i);
+    }
+    let Some(anchor) = (0..=i)
+        .rev()
+        .chain(i + 1..chars.len())
+        .find(|&k| chars[k].has_area())
+    else {
+        return (i, i);
+    };
+    let same = |p: &CharBox, c: &CharBox| {
+        (p.center_y() - c.center_y()).abs() < 0.5 * p.height().max(c.height())
+    };
+    let (mut a, mut b) = (anchor, anchor);
+    let mut prev = chars[anchor];
+    for k in (0..anchor).rev() {
+        if !chars[k].has_area() {
+            if matches!(chars[k].ch, '\n' | '\r') {
+                break;
+            }
+            continue;
+        }
+        if !same(&prev, &chars[k]) {
+            break;
+        }
+        prev = chars[k];
+        a = k;
+    }
+    prev = chars[anchor];
+    for (k, c) in chars.iter().enumerate().skip(anchor + 1) {
+        if !c.has_area() {
+            if matches!(c.ch, '\n' | '\r') {
+                break;
+            }
+            continue;
+        }
+        if !same(&prev, c) {
+            break;
+        }
+        prev = *c;
+        b = k;
+    }
+    (a, b)
+}
+
 /// Quad for a line: [x1,y1 TL, x2,y2 TR, x3,y3 BL, x4,y4 BR], rounded to 3 dp.
 pub fn line_quad(l: &Line) -> Quad {
     let (x0, x1, y0, y1) = (
@@ -132,6 +205,59 @@ pub fn first_quad_top(quads: &[Quad]) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::{line_range, word_range};
+
+    fn chars_of(lines: &[&str]) -> Vec<CharBox> {
+        let mut v = Vec::new();
+        for (li, l) in lines.iter().enumerate() {
+            let y = 700.0 - li as f64 * 14.0;
+            for (ci, ch) in l.chars().enumerate() {
+                let x = 72.0 + ci as f64 * 6.0;
+                v.push(CharBox {
+                    ch,
+                    left: x,
+                    right: x + 5.0,
+                    bottom: y,
+                    top: y + 10.0,
+                });
+            }
+            if li + 1 < lines.len() {
+                v.push(CharBox {
+                    ch: '\n',
+                    left: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    top: 0.0,
+                });
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn word_and_line_ranges() {
+        let c = chars_of(&["The cache's line", "第二行 text"]);
+        let s: String = c.iter().map(|c| c.ch).collect();
+        let at = |pat: &str| s.find(pat).map(|b| s[..b].chars().count()).unwrap();
+        // "cache's" from its middle
+        let (a, b) = word_range(&c, at("ach"));
+        assert_eq!(c[a..=b].iter().map(|c| c.ch).collect::<String>(), "cache's");
+        // space selects itself; CJK ideograph is a word by itself
+        assert_eq!(word_range(&c, at(" cache")), (at(" cache"), at(" cache")));
+        assert_eq!(word_range(&c, at("二")), (at("二"), at("二")));
+        // lines stop at the generated newline
+        let (a, b) = line_range(&c, at("ach"));
+        assert_eq!(
+            c[a..=b].iter().map(|c| c.ch).collect::<String>(),
+            "The cache's line"
+        );
+        let (a, b) = line_range(&c, at("text"));
+        assert_eq!(
+            c[a..=b].iter().map(|c| c.ch).collect::<String>(),
+            "第二行 text"
+        );
+    }
+
     use super::*;
 
     fn word(s: &str, x: f64, y: f64, size: f64) -> Vec<CharBox> {

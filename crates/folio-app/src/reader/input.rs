@@ -263,11 +263,17 @@ pub fn install(r: &Rc<Reader>) {
     drag.connect_drag_begin(move |_, x, y| {
         let Some(r) = w.upgrade() else { return };
         r.canvas.grab_focus();
+        if r.n_press.get() >= 2 {
+            return; // double/triple click: handled by the click gesture
+        }
         r.selection_begin(x, y);
     });
     let w = Rc::downgrade(r);
     drag.connect_drag_update(move |g, dx, dy| {
         let Some(r) = w.upgrade() else { return };
+        if r.n_press.get() >= 2 {
+            return;
+        }
         if let Some((x, y)) = g.start_point() {
             r.selection_update(x + dx, y + dy);
         }
@@ -275,6 +281,9 @@ pub fn install(r: &Rc<Reader>) {
     let w = Rc::downgrade(r);
     drag.connect_drag_end(move |g, dx, dy| {
         let Some(r) = w.upgrade() else { return };
+        if r.n_press.replace(1) >= 2 {
+            return;
+        }
         if dx.abs() < 3.0 && dy.abs() < 3.0 {
             if let Some((x, y)) = g.start_point() {
                 r.state.borrow_mut().selection = None;
@@ -307,6 +316,22 @@ pub fn install(r: &Rc<Reader>) {
     });
     r.canvas.add_controller(drag);
 
+    // Double-click selects a word, triple-click a line (spec 2.8, P1). Runs in
+    // the capture phase so the drag gesture above sees the press count.
+    let multi = gtk::GestureClick::builder()
+        .button(gtk::gdk::BUTTON_PRIMARY)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    let w = Rc::downgrade(r);
+    multi.connect_pressed(move |_, n, x, y| {
+        let Some(r) = w.upgrade() else { return };
+        r.n_press.set(n);
+        if n >= 2 {
+            r.select_unit_at(x, y, n >= 3);
+        }
+    });
+    r.canvas.add_controller(multi);
+
     // Mouse back/forward side buttons → history (P1).
     let side = gtk::GestureClick::new();
     side.set_button(0);
@@ -337,6 +362,7 @@ impl Reader {
             anchor: (x, y),
             head: (x, y),
             range: None,
+            fixed: false,
         });
     }
 
@@ -388,6 +414,9 @@ impl Reader {
         let Some(sel) = st.selection.clone() else {
             return;
         };
+        if sel.fixed {
+            return;
+        }
         let Some(text) = st.texts.get(&sel.page).cloned() else {
             return;
         };
@@ -405,6 +434,40 @@ impl Reader {
         }
         drop(st);
         self.canvas.queue_draw();
+    }
+
+    /// Select the word (or with `line`, the visual line) under a point.
+    fn select_unit_at(self: &Rc<Self>, x: f64, y: f64, line: bool) {
+        let page = self.state.borrow().layout.page_at(x, y);
+        let Some(page) = page else { return };
+        self.ensure_text(page);
+        let range = {
+            let st = self.state.borrow();
+            let Some(text) = st.texts.get(&page) else {
+                return; // text not loaded yet: ignore this multi-click
+            };
+            if text.chars.is_empty() {
+                return; // scanned page (spec 2.9)
+            }
+            let Some(p) = self.doc_to_pdf(&st, page, x, y) else {
+                return;
+            };
+            let i = nearest_char(&text.chars, p);
+            if line {
+                folio_core::quads::line_range(&text.chars, i)
+            } else {
+                folio_core::quads::word_range(&text.chars, i)
+            }
+        };
+        self.state.borrow_mut().selection = Some(Selection {
+            page,
+            anchor: (x, y),
+            head: (x, y),
+            range: Some(range),
+            fixed: true,
+        });
+        self.canvas.queue_draw();
+        self.show_selection_menu(x, y);
     }
 
     pub fn selected_text(&self) -> Option<String> {
