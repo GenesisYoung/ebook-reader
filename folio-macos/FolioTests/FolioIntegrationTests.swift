@@ -1337,4 +1337,370 @@ struct FolioIntegrationTests {
         #expect(postEntries[0].status == .ok)
         #expect((postEntries[0].maxDeltaPt ?? 99) < 1.0)
     }
+
+    @Test("Section 6.1: Permanent removal, merge-never-stack, recolor, and context menu interception")
+    @MainActor
+    func testAnnotationPermanentRemovalAndMergeNeverStack() async throws {
+        _ = NSApplication.shared
+        let textURL = Self.fixturesDir().appendingPathComponent("fixture-text-300.pdf")
+        let db = try AppDatabase.inMemory()
+        let settings = try db.readSettings()
+        let importRes = await ImportController.importSingleFile(url: textURL, database: db, settings: settings)
+        guard case .imported(let book) = importRes.status else {
+            Issue.record("Expected imported text fixture")
+            return
+        }
+        let item = try #require(try db.fetchLibraryItems().first { $0.id == book.id })
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 40, y: 40, width: 1200, height: 800),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let pdfView = FolioPDFNSView(frame: window.contentView!.bounds)
+        window.contentView?.addSubview(pdfView)
+
+        let reader = ReaderController(database: db, settings: settings)
+        var toasts: [String] = []
+        reader.onToast = { toasts.append($0) }
+        reader.pdfView = pdfView
+        pdfView.controller = reader
+
+        reader.openBook(
+            item: item,
+            effectiveTheme: .light,
+            darkPageMode: .invert,
+            onMissingFile: { Issue.record("Unexpected missing file") },
+            onOpenError: { Issue.record("Unexpected error: \($0)") }
+        )
+        for _ in 0..<200 where !reader.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let doc = try #require(reader.pdfDocument)
+        let page = try #require(doc.page(at: 5))
+
+        let qA = [Quad(rect: CGRect(x: 100, y: 600, width: 120, height: 14))]
+        let qABig = [Quad(rect: CGRect(x: 80, y: 600, width: 180, height: 14))]
+        let qB = [Quad(rect: CGRect(x: 100, y: 540, width: 120, height: 14))]
+        let qC = [Quad(rect: CGRect(x: 100, y: 480, width: 120, height: 14))]
+
+        // 1. Create A
+        let hlA = try #require(reader.createHighlight(pageIndex: 5, quads: qA, selectedText: "Segment A", color: .yellow))
+        #expect(reader.highlights.count == 1)
+        #expect(page.annotations.filter { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) }.count == 1)
+
+        // 2. Create same selection again with same colour -> still 1 active highlight, toast "Already highlighted"
+        let dupSame = try #require(reader.createHighlight(pageIndex: 5, quads: qA, selectedText: "Segment A", color: .yellow))
+        #expect(dupSame.id == hlA.id)
+        #expect(reader.highlights.count == 1)
+        #expect(page.annotations.filter { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) }.count == 1)
+        #expect(toasts.contains("Already highlighted"))
+
+        // 3. Create same selection with different colour -> still 1 highlight, colour changed to purple
+        let dupRecolor = try #require(reader.createHighlight(pageIndex: 5, quads: qA, selectedText: "Segment A", color: .purple))
+        #expect(dupRecolor.id == hlA.id)
+        #expect(dupRecolor.color == .purple)
+        #expect(reader.highlights.count == 1)
+        #expect(page.annotations.filter { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) }.count == 1)
+
+        // 4. Bigger selection containing A -> still 1 highlight, same id, union quads
+        let merged = try #require(reader.createHighlight(pageIndex: 5, quads: qABig, selectedText: "Bigger Segment A", color: .green))
+        #expect(merged.id == hlA.id)
+        #expect(merged.color == .green)
+        #expect(reader.highlights.count == 1)
+        #expect(merged.quads[0].boundingRect.minX <= 80.5 && merged.quads[0].boundingRect.maxX >= 259.5)
+
+        // 5. Create B (disjoint), delete A, create C -> highlights == [B, C], A stays soft-deleted
+        let hlB = try #require(reader.createHighlight(pageIndex: 5, quads: qB, selectedText: "Segment B", color: .blue))
+        reader.deleteHighlight(id: hlA.id)
+        #expect(reader.highlights.map(\.id) == [hlB.id])
+        #expect(page.annotations.filter { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) }.count == 1)
+
+        let hlC = try #require(reader.createHighlight(pageIndex: 5, quads: qC, selectedText: "Segment C", color: .pink))
+        #expect(Set(reader.highlights.map(\.id)) == Set([hlB.id, hlC.id]))
+        #expect(page.annotations.filter { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) }.count == 2)
+
+        let dbActive = try db.fetchHighlights(bookId: book.id)
+        #expect(Set(dbActive.map(\.id)) == Set([hlB.id, hlC.id]))
+        let dbAll = try db.fetchHighlights(bookId: book.id, includeDeleted: true)
+        #expect(dbAll.first(where: { $0.id == hlA.id })?.deletedAt != nil)
+
+        // 6. Re-open book in a brand-new ReaderController on the same DB -> A does NOT come back
+        reader.closeCurrentBook()
+        let reader2 = ReaderController(database: db, settings: settings)
+        reader2.pdfView = pdfView
+        pdfView.controller = reader2
+        reader2.openBook(
+            item: item,
+            effectiveTheme: .light,
+            darkPageMode: .invert,
+            onMissingFile: { Issue.record("Unexpected missing file") },
+            onOpenError: { Issue.record("Unexpected error: \($0)") }
+        )
+        for _ in 0..<200 where !reader2.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(Set(reader2.highlights.map(\.id)) == Set([hlB.id, hlC.id]))
+        let page2 = try #require(reader2.pdfDocument?.page(at: 5))
+        #expect(page2.annotations.filter { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) }.count == 2)
+
+        // 7. Verify FolioPDFNSView.menu(for:) intercepts right-click on highlight (no PDFKit _removeMarkup:)
+        pdfView.go(to: page2)
+        pdfView.layoutDocumentView()
+        let hlBRect = hlB.quads[0].boundingRect
+        let ptInView = pdfView.convert(NSPoint(x: hlBRect.midX, y: hlBRect.midY), from: page2)
+        let ptInWin = pdfView.convert(ptInView, to: nil)
+        let rClick = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: ptInWin,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let ctxMenu = try #require(pdfView.menu(for: rClick))
+        let removeItem = ctxMenu.items.first { $0.title == "Remove Highlight" }
+        #expect(removeItem != nil)
+        #expect(removeItem?.target === pdfView)
+        #expect(removeItem?.action != Selector(("_removeMarkup:")))
+
+        reader2.closeCurrentBook()
+        window.close()
+    }
+
+    @Test("Section 6.1: Notes reuse existing highlight, cancel removes transient highlight, delete syncs annotation contents")
+    @MainActor
+    func testNoteReuseCancelCleanupAndAnnotationSync() async throws {
+        _ = NSApplication.shared
+        let textURL = Self.fixturesDir().appendingPathComponent("fixture-text-300.pdf")
+        let db = try AppDatabase.inMemory()
+        let settings = try db.readSettings()
+        let importRes = await ImportController.importSingleFile(url: textURL, database: db, settings: settings)
+        guard case .imported(let book) = importRes.status else {
+            Issue.record("Expected imported fixture")
+            return
+        }
+        let item = try #require(try db.fetchLibraryItems().first { $0.id == book.id })
+
+        let reader = ReaderController(database: db, settings: settings)
+        reader.openBook(
+            item: item,
+            effectiveTheme: .light,
+            darkPageMode: .invert,
+            onMissingFile: { Issue.record("Unexpected missing file") },
+            onOpenError: { Issue.record("Unexpected error: \($0)") }
+        )
+        for _ in 0..<200 where !reader.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let doc = try #require(reader.pdfDocument)
+        let page = try #require(doc.page(at: 6))
+
+        let qA = [Quad(rect: CGRect(x: 100, y: 600, width: 130, height: 14))]
+        let qB = [Quad(rect: CGRect(x: 100, y: 540, width: 130, height: 14))]
+        let qC = [Quad(rect: CGRect(x: 100, y: 480, width: 130, height: 14))]
+
+        // 1. Add Note on unhighlighted text -> Cancel -> transient highlight is soft-deleted (N2)
+        reader.activeTextSelection = ActiveTextSelection(pageIndex: 6, quads: qB, selectedText: "Transient", anchorPointInView: .zero)
+        let transient = try #require(reader.createHighlightFromCurrentSelection(openNoteEditor: true))
+        #expect(reader.editingNoteHighlight?.id == transient.id)
+        reader.cancelNoteEditor(for: transient.id)
+        #expect(reader.highlights.isEmpty)
+        #expect(page.annotations.filter { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) }.isEmpty)
+
+        // 2. Create highlight A + save note "n1" -> Add Note on same selection reuses A (N1)
+        let hlA = try #require(reader.createHighlight(pageIndex: 6, quads: qA, selectedText: "Target A", color: .purple))
+        reader.saveNote(for: hlA.id, body: "n1")
+        let annotAfterSave = try #require(page.annotations.first { HighlightAnnotationFactory.highlightId(of: $0) == hlA.id })
+        #expect(annotAfterSave.contents == "n1")
+
+        reader.activeTextSelection = ActiveTextSelection(pageIndex: 6, quads: qA, selectedText: "Target A", anchorPointInView: .zero)
+        let reused = try #require(reader.createHighlightFromCurrentSelection(openNoteEditor: true))
+        #expect(reused.id == hlA.id)
+        #expect(reader.highlights.count == 1)
+        #expect(reader.editingNoteHighlight?.id == hlA.id)
+        #expect(reader.notesByHighlightId[hlA.id]?.body == "n1")
+
+        // Cancel on pre-existing highlight keeps it untouched (N2)
+        reader.cancelNoteEditor(for: hlA.id)
+        #expect(reader.highlights.count == 1)
+        #expect(reader.notesByHighlightId[hlA.id]?.body == "n1")
+
+        // 3. Delete note -> annotation.contents immediately cleared (N3) and adding C does not revive note
+        reader.deleteNote(for: hlA.id)
+        #expect(reader.notesByHighlightId[hlA.id] == nil)
+        let annotAfterDelete = try #require(page.annotations.first { HighlightAnnotationFactory.highlightId(of: $0) == hlA.id })
+        #expect((annotAfterDelete.contents ?? "").isEmpty)
+
+        _ = reader.createHighlight(pageIndex: 6, quads: qC, selectedText: "Target C", color: .green)
+        #expect(reader.notesByHighlightId[hlA.id] == nil)
+        let annotAfterC = try #require(page.annotations.first { HighlightAnnotationFactory.highlightId(of: $0) == hlA.id })
+        #expect((annotAfterC.contents ?? "").isEmpty)
+
+        reader.closeCurrentBook()
+    }
+
+    @Test("Section 6.1: Load-time dedupe merges overlapping clusters with DB backup and is idempotent")
+    @MainActor
+    func testLoadTimeDeduplicationWithBackupAndIdempotency() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("folio-dedupe-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let dbURL = tmpDir.appendingPathComponent("library.sqlite")
+        let db = try AppDatabase.open(at: dbURL).database
+        let settings = try db.readSettings()
+
+        let textURL = Self.fixturesDir().appendingPathComponent("fixture-text-300.pdf")
+        let importRes = await ImportController.importSingleFile(url: textURL, database: db, settings: settings)
+        guard case .imported(let book) = importRes.status else {
+            Issue.record("Expected imported fixture")
+            return
+        }
+        let item = try #require(try db.fetchLibraryItems().first { $0.id == book.id })
+
+        // Seed 3 overlapping active highlights on page 8 + 1 disjoint on page 8 + 1 on page 9
+        let h1 = Highlight(bookId: book.id, pageIndex: 8, quads: [Quad(rect: CGRect(x: 100, y: 600, width: 80, height: 14))], selectedText: "Overlap 1", color: .yellow, createdAt: 1000, updatedAt: 1000)
+        let h2 = Highlight(bookId: book.id, pageIndex: 8, quads: [Quad(rect: CGRect(x: 140, y: 600, width: 80, height: 14))], selectedText: "Overlap 2", color: .green, createdAt: 2000, updatedAt: 2000)
+        let h3 = Highlight(bookId: book.id, pageIndex: 8, quads: [Quad(rect: CGRect(x: 190, y: 600, width: 80, height: 14))], selectedText: "Overlap 3", color: .purple, createdAt: 3000, updatedAt: 4000)
+        let disjoint = Highlight(bookId: book.id, pageIndex: 8, quads: [Quad(rect: CGRect(x: 100, y: 500, width: 90, height: 14))], selectedText: "Disjoint", color: .blue, createdAt: 1500, updatedAt: 1500)
+        let otherPage = Highlight(bookId: book.id, pageIndex: 9, quads: [Quad(rect: CGRect(x: 100, y: 600, width: 80, height: 14))], selectedText: "Page 9", color: .pink, createdAt: 1600, updatedAt: 1600)
+        for h in [h1, h2, h3, disjoint, otherPage] {
+            try db.saveHighlight(h)
+        }
+        try db.saveNote(Note(highlightId: h1.id, bookId: book.id, body: "Note 1", createdAt: 1010, updatedAt: 1010))
+        try db.saveNote(Note(highlightId: h3.id, bookId: book.id, body: "Note 3", createdAt: 3010, updatedAt: 3010))
+
+        // Open book -> load-time cleanup should merge {h1, h2, h3} into h1 with h3's purple colour
+        let reader = ReaderController(database: db, settings: settings)
+        reader.openBook(
+            item: item,
+            effectiveTheme: .light,
+            darkPageMode: .invert,
+            onMissingFile: { Issue.record("Unexpected missing file") },
+            onOpenError: { Issue.record("Unexpected error: \($0)") }
+        )
+        for _ in 0..<200 where !reader.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let activeAfter = try db.fetchHighlights(bookId: book.id)
+        #expect(activeAfter.count == 3)
+        let survivor = try #require(activeAfter.first { $0.id == h1.id })
+        #expect(survivor.color == .purple) // most recently updated member's colour
+        #expect(activeAfter.contains { $0.id == disjoint.id })
+        #expect(activeAfter.contains { $0.id == otherPage.id })
+
+        let allAfter = try db.fetchHighlights(bookId: book.id, includeDeleted: true)
+        #expect(allAfter.filter { $0.deletedAt != nil }.count == 2)
+        #expect(reader.notesByHighlightId[h1.id]?.body == "Note 1\n\nNote 3")
+
+        // Verify pre-duplicate-cleanup backup exists
+        let files = try FileManager.default.contentsOfDirectory(atPath: tmpDir.path)
+        let backups = files.filter { $0.contains("pre-duplicate-cleanup") }
+        #expect(backups.count == 1)
+
+        // Reopen a second time -> idempotent (no new backup, same 3 active highlights)
+        reader.closeCurrentBook()
+        let reader2 = ReaderController(database: db, settings: settings)
+        reader2.openBook(
+            item: item,
+            effectiveTheme: .light,
+            darkPageMode: .invert,
+            onMissingFile: { Issue.record("Unexpected missing file") },
+            onOpenError: { Issue.record("Unexpected error: \($0)") }
+        )
+        for _ in 0..<200 where !reader2.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect((try db.fetchHighlights(bookId: book.id)).count == 3)
+        let files2 = try FileManager.default.contentsOfDirectory(atPath: tmpDir.path)
+        #expect(files2.filter { $0.contains("pre-duplicate-cleanup") }.count == 1)
+        reader2.closeCurrentBook()
+    }
+
+    @Test("Section 6.1: Randomized create/recolor/delete/note sequence preserves on-screen annotation count invariant")
+    @MainActor
+    func testAnnotationCountInvariantUnderRandomOperations() async throws {
+        let textURL = Self.fixturesDir().appendingPathComponent("fixture-text-300.pdf")
+        let db = try AppDatabase.inMemory()
+        let settings = try db.readSettings()
+        let importRes = await ImportController.importSingleFile(url: textURL, database: db, settings: settings)
+        guard case .imported(let book) = importRes.status else {
+            Issue.record("Expected imported fixture")
+            return
+        }
+        let item = try #require(try db.fetchLibraryItems().first { $0.id == book.id })
+
+        let reader = ReaderController(database: db, settings: settings)
+        reader.openBook(
+            item: item,
+            effectiveTheme: .light,
+            darkPageMode: .invert,
+            onMissingFile: { Issue.record("Unexpected missing file") },
+            onOpenError: { Issue.record("Unexpected error: \($0)") }
+        )
+        for _ in 0..<200 where !reader.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let doc = try #require(reader.pdfDocument)
+
+        let slots: [(page: Int, rect: CGRect, label: String)] = [
+            (10, CGRect(x: 90, y: 650, width: 100, height: 14), "S0"),
+            (10, CGRect(x: 150, y: 650, width: 100, height: 14), "S1-overlap"),
+            (10, CGRect(x: 90, y: 580, width: 120, height: 14), "S2"),
+            (10, CGRect(x: 90, y: 510, width: 140, height: 14), "S3"),
+            (11, CGRect(x: 90, y: 650, width: 110, height: 14), "S4"),
+            (11, CGRect(x: 90, y: 580, width: 110, height: 14), "S5"),
+        ]
+        let colors = HighlightColor.allCases
+        var state: UInt64 = 0xDEADBEEF12345678
+        func nextRand() -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 33) & 0x7FFF_FFFF)
+        }
+
+        for step in 0..<40 {
+            let op = nextRand() % 5
+            switch op {
+            case 0, 1:
+                let slot = slots[nextRand() % slots.count]
+                let color = colors[nextRand() % colors.count]
+                _ = reader.createHighlight(pageIndex: slot.page, quads: [Quad(rect: slot.rect)], selectedText: slot.label, color: color)
+            case 2:
+                if !reader.highlights.isEmpty {
+                    let target = reader.highlights[nextRand() % reader.highlights.count]
+                    reader.changeHighlightColor(id: target.id, color: colors[nextRand() % colors.count])
+                }
+            case 3:
+                if !reader.highlights.isEmpty {
+                    let target = reader.highlights[nextRand() % reader.highlights.count]
+                    if reader.notesByHighlightId[target.id] == nil {
+                        reader.saveNote(for: target.id, body: "Note step \(step)")
+                    } else {
+                        reader.deleteNote(for: target.id)
+                    }
+                }
+            default:
+                if !reader.highlights.isEmpty {
+                    let target = reader.highlights[nextRand() % reader.highlights.count]
+                    reader.deleteHighlight(id: target.id)
+                }
+            }
+
+            // Invariant check after every single operation
+            for pIdx in [10, 11] {
+                let page = try #require(doc.page(at: pIdx))
+                let onScreenCount = page.annotations.filter { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) }.count
+                let activeCount = reader.highlights.filter { $0.pageIndex == pIdx }.count
+                #expect(onScreenCount == activeCount, "Invariant failed at step \(step) page \(pIdx): onScreen=\(onScreenCount) active=\(activeCount)")
+            }
+        }
+
+        reader.closeCurrentBook()
+    }
 }

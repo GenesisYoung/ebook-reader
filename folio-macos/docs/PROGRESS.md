@@ -240,3 +240,46 @@ Summary: ok=3 repaired=0 mismatch=0 ambiguous_or_missing=0
 
 #### Bundled App Icon Verification (16, 32, 64, 128, 512 px — Light & Dark Backgrounds)
 ![App Icon Preview](screenshots/app-icon-preview.png)
+
+---
+
+## Annotation Restore & Duplicate Fixes (2026-12-15)
+
+### Confirmed Root Cause (`DEC-012`)
+- **Primary root cause of Bug 1 ("removed highlights come back")**: `FolioPDFNSView` did not override `menu(for:)`. Right-clicking a native `PDFAnnotation(.highlight)` surfaced PDFKit's built-in `"Remove Highlight"` (`_removeMarkup:`) and `"Add Note"` (`_addNote:`) items, which mutated `page.annotations` in memory without touching SQLite (`deleted_at` remained `NULL`). Adding any subsequent highlight on the page triggered `syncHighlightAnnotations(forPageIndex:)` from SQLite and restored every still-active row.
+- **Secondary contributors also resolved**:
+  - `syncPageHighlights` did not call `PDFView.annotationsChanged(on: page)` after mutating `page.annotations` (leaving PDFKit's Metal/CA tile caches stale until scroll/zoom).
+  - Re-highlighting identical or overlapping text inserted duplicate active rows in SQLite (confirmed on the live TLCL database: 24 active rows, 0 tombstones, including 12 stacked rows on page 46 around `/usr/local` and 3+2 stacked rows on page 42).
+  - `saveNote` / `deleteNote` did not re-sync `PDFAnnotation.contents` on screen, and DB write errors were swallowed via `try?`.
+
+### Changes Implemented
+- **Idempotent Reconciler, Context Menu Interception, Tile Invalidation & Error Surfacing (`a6a256d`)**:
+  - `HighlightAnnotationFactory.syncPageHighlights` reconciles Folio-owned `PDFAnnotation`s idempotently (updates color/contents in place, replaces on geometry change, removes stray/duplicate Folio IDs, leaves non-Folio annotations untouched, enforces the post-sync count invariant).
+  - `FolioPDFNSView.invalidateAnnotations(on:)` calls `PDFView.annotationsChanged(on:)` and page-rect `setNeedsDisplay` on both `PDFView` and `documentView`.
+  - Overrode `FolioPDFNSView.menu(for:)` to intercept PDFKit's built-in `_removeMarkup:` / `_addNote:` / `_addMarkup:` and route Remove Highlight, Change Color, Add/Edit/Delete Note, Copy, Highlight, and Zoom through `ReaderController` + SQLite.
+  - `ReaderController.saveNote` and `deleteNote` re-sync `PDFAnnotation.contents` and invalidate tiles immediately; replaced swallowed `try?` DB writes with `do/catch` + `guardWritableDatabase` surfacing errors via toast/alert.
+- **Overlap Geometry & Atomic Merge (`c4ce788`)**:
+  - Added `HighlightOverlap` (`isSameLine`, `rectsOverlap`, `overlaps`, `isContained`, `geometricUnion`, `clusterOverlapping`) in `FolioCore`.
+  - Added atomic `AppDatabase.mergeHighlights(survivorId:mergedQuads:mergedSelectedText:color:absorbIds:now:)` preserving and combining non-empty notes (`"\n\n"`, capped at `Note.maxLength`) before soft-deleting absorbed highlights and cascading to their notes.
+- **Merge-Never-Stack & Add Note Lifecycle (`f5cf52f`)**:
+  - `ReaderController.createOrMergeHighlight` enforces the Section 4.2 rule: disjoint → insert; contained → recolour differing members or toast `"Already highlighted"`; partial/spanning overlap → atomic merge into the oldest survivor via `PDFSelection.add(_:)` (with geometric quad-union fallback).
+  - `createHighlightFromCurrentSelection(openNoteEditor: true)` routes through the same merge rule, pre-fills existing notes, and soft-deletes a freshly created transient highlight if the user cancels or saves an empty note (leaving pre-existing highlights untouched).
+- **Idempotent Load-Time Deduplication (`5631b69`)**:
+  - Added `HighlightAnnotationFactory.deduplicateBookHighlights` invoked on book open (right after `verifyHighlights(... repair: true)` and before `syncHighlightAnnotations`). Transitively clusters overlapping active highlights per page, creates a `pre-duplicate-cleanup` SQLite backup via `VACUUM INTO` only when multi-member clusters exist, merges each cluster keeping the oldest survivor ID and most recently updated member's colour, and logs a one-line summary.
+
+### Live Verification (`TLCL-25.12A.pdf` + Copied Live User DB)
+- **Before load-time deduplication**: 24 active highlights, 0 deleted (page 42: 6 active; page 46 `/usr/local`: 12 stacked active).
+- **After Launch 1 (`build/Release/Folio.app`)**:
+  - Backup created: `library.sqlite.pre-duplicate-cleanup-20261215-025241.bak` (126,976 bytes).
+  - Logged: `Deduplicated 4 highlight cluster(s), tombstoned 11 overlapping row(s) for book "The Linux Command Line, 7th Internet Edition"`.
+  - Page 42: `6 → 3` active (`3` tombstones); Page 46: `12 → 4` active (`8` tombstones); Pages 43, 44, 45, 47 untouched. Total: **13 active + 11 tombstones** (0 hard-deleted).
+- **After Launch 2 (Idempotency)**: Zero clusters merged, zero extra backups created, zero rows modified, zero crash reports in `~/Library/Logs/DiagnosticReports/Folio*`.
+
+#### Deduplicated TLCL Page 46 (`/usr/local` Paragraph — Single Translucent Layer per Highlight)
+![TLCL Deduplicated Page 46](screenshots/tlcl-dedupe-page46.png)
+
+### Test & Build Summary
+- `FolioCoreTests`: **45/45 tests in 9 suites passed** (added 5 `HighlightOverlap` & atomic `mergeHighlights` unit tests).
+- `FolioTests`: **27/27 tests passed** (added 4 Section 6.1 integration tests covering permanent removal + context menu interception, merge-never-stack/recolour, note reuse/cancel cleanup/annotation sync, load-time dedupe + backup + idempotency, and randomized invariant verification).
+- Total automated tests: **72/72 passing (100%)**.
+- Built & ad-hoc sandbox-signed `build/Debug/Folio.app`, `build/Release/Folio.app`, and `build/Release/Folio-1.0.0-macos-arm64.zip` (`codesign --verify --deep --strict` passed).
