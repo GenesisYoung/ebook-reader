@@ -164,7 +164,7 @@ struct ReaderView: View {
                     controller.editingNoteHighlight = nil
                 },
                 onCancel: {
-                    controller.editingNoteHighlight = nil
+                    controller.cancelNoteEditor(for: hl.id)
                 }
             )
         }

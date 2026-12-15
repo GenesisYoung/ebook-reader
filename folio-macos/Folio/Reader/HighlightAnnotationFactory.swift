@@ -386,6 +386,101 @@ public enum HighlightAnnotationFactory {
         return entries
     }
 
+    /// Builds union geometry and text for a set of overlapping highlights (plus an optional new selection)
+    /// using PDFKit `PDFSelection.add(_:)` when every member can be reconstructed on `page`, falling back
+    /// to `HighlightOverlap.geometricUnion` when text reconstruction is unavailable (e.g. scanned pages).
+    public static func buildMergedGeometry(
+        page: PDFPage?,
+        in document: PDFDocument?,
+        existingHighlights: [Highlight],
+        newSelection: PDFSelection? = nil,
+        newQuads: [Quad] = [],
+        newSelectedText: String = ""
+    ) -> (quads: [Quad], selectedText: String) {
+        if let page, let document {
+            var selections: [PDFSelection] = []
+            var allReconstructed = true
+
+            if let newSelection {
+                selections.append(newSelection)
+            } else if !newQuads.isEmpty {
+                if let reconstructedNew = reconstructSelection(
+                    selectedText: newSelectedText,
+                    storedQuads: newQuads,
+                    on: page,
+                    in: document
+                ) {
+                    selections.append(reconstructedNew)
+                } else {
+                    allReconstructed = false
+                }
+            }
+
+            if allReconstructed {
+                for hl in existingHighlights {
+                    if let sel = reconstructSelection(
+                        selectedText: hl.selectedText,
+                        storedQuads: hl.quads,
+                        on: page,
+                        in: document
+                    ) {
+                        selections.append(sel)
+                    } else {
+                        allReconstructed = false
+                        break
+                    }
+                }
+            }
+
+            if allReconstructed, let first = selections.first {
+                let combined = first.copy() as? PDFSelection ?? first
+                for s in selections.dropFirst() {
+                    combined.add(s)
+                }
+                let mergedQuads = quads(from: combined, on: page)
+                let mergedText = normalizedSelectionText(from: combined, on: page)
+                if !mergedQuads.isEmpty && !mergedText.isEmpty {
+                    return (mergedQuads, mergedText)
+                }
+            }
+            NSLog("[Folio] Highlight merge: PDFSelection reconstruction unavailable on page; falling back to geometric quad union.")
+        }
+
+        var allQuadSets = existingHighlights.map(\.quads)
+        if !newQuads.isEmpty {
+            allQuadSets.append(newQuads)
+        }
+        let geomQuads = HighlightOverlap.geometricUnion(allQuadSets)
+        let candidateTexts = existingHighlights.map(\.selectedText) + (newSelectedText.isEmpty ? [] : [newSelectedText])
+        let longestText = candidateTexts.max(by: { $0.count < $1.count }) ?? newSelectedText
+        return (geomQuads, longestText)
+    }
+
+    /// Reconstructs a `PDFSelection` on `page` matching `selectedText` closest to `storedQuads`.
+    public static func reconstructSelection(
+        selectedText: String,
+        storedQuads: [Quad],
+        on page: PDFPage,
+        in document: PDFDocument,
+        maxDistancePt: Double = 24.0
+    ) -> PDFSelection? {
+        let matches = findSelections(matching: selectedText, on: page, in: document)
+        guard !matches.isEmpty else { return nil }
+        let storedUnion = storedQuads.map(\.boundingRect).reduce(CGRect.null) { $0.union($1) }
+        var best: (sel: PDFSelection, delta: Double)?
+        for sel in matches {
+            let qs = quads(from: sel, on: page)
+            guard !qs.isEmpty else { continue }
+            let u = qs.map(\.boundingRect).reduce(CGRect.null) { $0.union($1) }
+            let d = maxRectDelta(storedUnion, u)
+            if best == nil || d < best!.delta {
+                best = (sel, d)
+            }
+        }
+        guard let best, best.delta <= maxDistancePt else { return nil }
+        return best.sel
+    }
+
     /// Searches `page` for selections matching `text` (handles both direct PDFKit search and whitespace-normalized fallback).
     public static func findSelections(matching text: String, on page: PDFPage, in document: PDFDocument) -> [PDFSelection] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

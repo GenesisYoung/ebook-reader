@@ -132,6 +132,7 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
     private var bookmarkedPageSet: Set<Int> = []
     private var highlightsByPage: [Int: [Highlight]] = [:]
     private var pagesWithOnScreenHighlights: Set<Int> = []
+    private var transientAddNoteHighlightId: String?
 
     private func syncRenderSnapshot() {
         let snap = RenderSnapshot(
@@ -397,6 +398,7 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         bookmarkedPageSet = []
         highlightsByPage = [:]
         pagesWithOnScreenHighlights = []
+        transientAddNoteHighlightId = nil
         activeTextSelection = nil
         selectedHighlight = nil
         hoveredNotePreview = nil
@@ -865,24 +867,30 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
     ) -> Highlight? {
         guard let selection = activeTextSelection else {
             if openNoteEditor, let existing = selectedHighlight {
+                transientAddNoteHighlightId = nil
                 editingNoteHighlight = existing
                 return existing
             }
             return nil
         }
+        let livePDFSelection = pdfView?.currentSelection?.copy() as? PDFSelection
         let chosenColor = color ?? appSettings.defaultHighlightColor
-        let created = createHighlight(
+        let result = createOrMergeHighlight(
             pageIndex: selection.pageIndex,
             quads: selection.quads,
             selectedText: selection.selectedText,
-            color: chosenColor
+            color: chosenColor,
+            pdfSelection: livePDFSelection,
+            preserveExistingColor: openNoteEditor && color == nil,
+            suppressAlreadyHighlightedToast: openNoteEditor
         )
         pdfView?.clearSelection()
         activeTextSelection = nil
-        if openNoteEditor, let created {
-            editingNoteHighlight = created
+        if openNoteEditor, let target = result.highlight {
+            transientAddNoteHighlightId = result.wasNewlyCreated ? target.id : nil
+            editingNoteHighlight = target
         }
-        return created
+        return result.highlight
     }
 
     @discardableResult
@@ -892,29 +900,116 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         selectedText: String,
         color: HighlightColor
     ) -> Highlight? {
-        guard let book = currentBook, !quads.isEmpty else { return nil }
-        guard guardWritableDatabase(actionDescription: "save highlight") else { return nil }
-        let now = FolioTime.nowMillis()
-        let hl = Highlight(
-            bookId: book.id,
+        createOrMergeHighlight(
             pageIndex: pageIndex,
             quads: quads,
             selectedText: selectedText,
             color: color,
-            createdAt: now,
-            updatedAt: now
+            pdfSelection: nil,
+            preserveExistingColor: false,
+            suppressAlreadyHighlightedToast: false
+        ).highlight
+    }
+
+    /// Section 4.2 merge-never-stack rule:
+    /// - No overlap -> insert new highlight.
+    /// - Contained in union of overlapping highlights E -> never insert; recolour differing members (or toast "Already highlighted").
+    /// - Extends beyond / bridges E -> atomically merge into oldest survivor (union geometry, combined notes, soft-delete others).
+    private func createOrMergeHighlight(
+        pageIndex: Int,
+        quads: [Quad],
+        selectedText: String,
+        color: HighlightColor,
+        pdfSelection: PDFSelection?,
+        preserveExistingColor: Bool,
+        suppressAlreadyHighlightedToast: Bool
+    ) -> (highlight: Highlight?, wasNewlyCreated: Bool) {
+        guard let book = currentBook, !quads.isEmpty else { return (nil, false) }
+        guard guardWritableDatabase(actionDescription: "save highlight") else { return (nil, false) }
+
+        let existingOnPage = (highlightsByPage[pageIndex] ?? [])
+            .filter { $0.deletedAt == nil }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        let overlapping = existingOnPage.filter { HighlightOverlap.overlaps($0.quads, quads) }
+
+        // Case 1: No overlapping active highlights -> insert new row
+        if overlapping.isEmpty {
+            let now = FolioTime.nowMillis()
+            let hl = Highlight(
+                bookId: book.id,
+                pageIndex: pageIndex,
+                quads: quads,
+                selectedText: selectedText,
+                color: color,
+                createdAt: now,
+                updatedAt: now
+            )
+            do {
+                try database.saveHighlight(hl)
+            } catch {
+                NSLog("[Folio] Failed to save highlight: %@", error.localizedDescription)
+                onError?("Failed to save highlight: \(error.localizedDescription)")
+                return (nil, false)
+            }
+            reloadAnnotationsFromDB(bookId: book.id)
+            syncHighlightAnnotations(forPageIndex: pageIndex)
+            redrawPDFPages()
+            return (hl, true)
+        }
+
+        // Case 2: Selection is fully contained within the union of E -> never insert; recolour or no-op
+        if HighlightOverlap.isContained(quads, in: overlapping.map(\.quads)) {
+            var didRecolor = false
+            if !preserveExistingColor {
+                for existing in overlapping where existing.color != color {
+                    changeHighlightColor(id: existing.id, color: color)
+                    didRecolor = true
+                }
+            }
+            if !didRecolor && !suppressAlreadyHighlightedToast {
+                onToast?("Already highlighted")
+            }
+            let survivorId = overlapping[0].id
+            let refreshed = highlights.first { $0.id == survivorId } ?? overlapping[0]
+            return (refreshed, false)
+        }
+
+        // Case 3: Selection extends beyond E (partial overlap or bridges multiple highlights) -> merge into oldest survivor
+        let survivor = overlapping[0]
+        let absorbIds = overlapping.dropFirst().map(\.id)
+        let page = pdfDocument?.page(at: pageIndex)
+        let merged = HighlightAnnotationFactory.buildMergedGeometry(
+            page: page,
+            in: pdfDocument,
+            existingHighlights: overlapping,
+            newSelection: pdfSelection,
+            newQuads: quads,
+            newSelectedText: selectedText
         )
+        let finalColor = preserveExistingColor ? survivor.color : color
+
         do {
-            try database.saveHighlight(hl)
+            try database.mergeHighlights(
+                survivorId: survivor.id,
+                mergedQuads: merged.quads,
+                mergedSelectedText: merged.selectedText,
+                color: finalColor,
+                absorbIds: absorbIds
+            )
         } catch {
-            NSLog("[Folio] Failed to save highlight: %@", error.localizedDescription)
-            onError?("Failed to save highlight: \(error.localizedDescription)")
-            return nil
+            NSLog("[Folio] Failed to merge highlights: %@", error.localizedDescription)
+            onError?("Failed to merge highlights: \(error.localizedDescription)")
+            return (nil, false)
+        }
+
+        if let selId = selectedHighlight?.id, absorbIds.contains(selId) {
+            selectedHighlight = nil
         }
         reloadAnnotationsFromDB(bookId: book.id)
-        syncHighlightAnnotations(forPageIndex: pageIndex)
+        syncHighlightAnnotations(forPageIndex: pageIndex, forceInvalidate: true)
         redrawPDFPages()
-        return hl
+        let refreshed = highlights.first { $0.id == survivor.id }
+        return (refreshed, false)
     }
 
     public func changeHighlightColor(id: String, color: HighlightColor) {
@@ -964,7 +1059,13 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         guard let book = currentBook else { return }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            deleteNote(for: highlightId)
+            if transientAddNoteHighlightId == highlightId && notesByHighlightId[highlightId] == nil {
+                transientAddNoteHighlightId = nil
+                deleteHighlight(id: highlightId)
+            } else {
+                transientAddNoteHighlightId = nil
+                deleteNote(for: highlightId)
+            }
             return
         }
         guard guardWritableDatabase(actionDescription: "save note") else { return }
@@ -985,9 +1086,24 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
             onError?("Failed to save note: \(error.localizedDescription)")
             return
         }
+        if transientAddNoteHighlightId == highlightId {
+            transientAddNoteHighlightId = nil
+        }
         reloadAnnotationsFromDB(bookId: book.id)
         syncHighlightAnnotations(forPageIndex: affectedPage, forceInvalidate: true)
         redrawPDFPages()
+    }
+
+    /// Cancels the note editor. Per N2, if the highlight was newly created by this Add Note action
+    /// and still has no note, soft-delete it so Cancel does not leave behind a stray highlight.
+    public func cancelNoteEditor(for highlightId: String) {
+        editingNoteHighlight = nil
+        if transientAddNoteHighlightId == highlightId {
+            transientAddNoteHighlightId = nil
+            if notesByHighlightId[highlightId] == nil {
+                deleteHighlight(id: highlightId)
+            }
+        }
     }
 
     public func deleteNote(for highlightId: String) {
@@ -1350,8 +1466,8 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
     }
 
     public func handleEscape() {
-        if editingNoteHighlight != nil {
-            editingNoteHighlight = nil
+        if let editing = editingNoteHighlight {
+            cancelNoteEditor(for: editing.id)
             return
         }
         if isManualCropPresented {
