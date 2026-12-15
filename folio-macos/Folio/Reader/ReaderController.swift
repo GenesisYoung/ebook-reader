@@ -129,6 +129,7 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
 
     private var bookmarkedPageSet: Set<Int> = []
     private var highlightsByPage: [Int: [Highlight]] = [:]
+    private var pagesWithOnScreenHighlights: Set<Int> = []
 
     private func syncRenderSnapshot() {
         let snap = RenderSnapshot(
@@ -318,6 +319,24 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         // Attach annotation provider & existing crop/rotation to pages lazily or on initial window
         configureDocumentPages(doc)
 
+        // Safely re-anchor any legacy highlights whose stored quads drifted (> 2 pt) due to the old
+        // characterBounds(at:) bug, backing up the SQLite DB first and preserving all Linux-compatible fields.
+        if let book = currentBook, !highlights.isEmpty {
+            let entries = HighlightAnnotationFactory.verifyHighlights(
+                forBook: book,
+                in: doc,
+                highlights: highlights,
+                database: database,
+                repair: true
+            )
+            if entries.contains(where: { $0.status == .repaired }) {
+                reloadAnnotationsFromDB(bookId: book.id)
+            }
+        }
+
+        // Install view-only native PDFAnnotation(.highlight) instances for all saved highlights
+        syncHighlightAnnotations(in: doc)
+
         // Configure search controller
         if let url = resolvedFileURL {
             searchController.configure(
@@ -375,6 +394,7 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         notesByHighlightId = [:]
         bookmarkedPageSet = []
         highlightsByPage = [:]
+        pagesWithOnScreenHighlights = []
         activeTextSelection = nil
         selectedHighlight = nil
         hoveredNotePreview = nil
@@ -575,6 +595,9 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         self.effectiveTheme = theme
         self.darkPageMode = darkPageMode
         syncRenderSnapshot()
+        if let doc = pdfDocument {
+            syncHighlightAnnotations(in: doc)
+        }
         pdfView?.applyTheme(theme, darkPageMode: darkPageMode)
     }
 
@@ -583,6 +606,9 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         self.effectiveTheme = effectiveTheme
         self.darkPageMode = settings.darkPageMode
         syncRenderSnapshot()
+        if let doc = pdfDocument {
+            syncHighlightAnnotations(in: doc)
+        }
         pdfView?.applyTheme(effectiveTheme, darkPageMode: settings.darkPageMode)
         if let vs = viewState {
             pdfView?.applyViewState(vs, pageGapPt: settings.pageGapPt)
@@ -782,6 +808,34 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         syncRenderSnapshot()
     }
 
+    /// Synchronizes view-only native `PDFAnnotation(.highlight)` instances onto `doc`.
+    /// When `pageIndex` is provided, only that single page is updated (O(1)).
+    public func syncHighlightAnnotations(in doc: PDFDocument? = nil, forPageIndex pageIndex: Int? = nil) {
+        guard let targetDoc = doc ?? pdfDocument else { return }
+        let pagesToUpdate: Set<Int>
+        if let pageIndex {
+            pagesToUpdate = [pageIndex]
+        } else {
+            pagesToUpdate = pagesWithOnScreenHighlights.union(highlightsByPage.keys)
+        }
+        for idx in pagesToUpdate {
+            guard idx >= 0, idx < targetDoc.pageCount, let page = targetDoc.page(at: idx) else { continue }
+            let pageHighlights = highlightsByPage[idx] ?? []
+            HighlightAnnotationFactory.syncPageHighlights(
+                on: page,
+                highlights: pageHighlights,
+                notesByHighlightId: notesByHighlightId,
+                theme: effectiveTheme,
+                darkPageMode: darkPageMode
+            )
+            if pageHighlights.isEmpty {
+                pagesWithOnScreenHighlights.remove(idx)
+            } else {
+                pagesWithOnScreenHighlights.insert(idx)
+            }
+        }
+    }
+
     // MARK: - Highlights & Notes (Section 2.7 P1)
 
     @discardableResult
@@ -831,27 +885,32 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         )
         try? database.saveHighlight(hl)
         reloadAnnotationsFromDB(bookId: book.id)
+        syncHighlightAnnotations(forPageIndex: pageIndex)
         redrawPDFPages()
         return hl
     }
 
     public func changeHighlightColor(id: String, color: HighlightColor) {
         guard let book = currentBook else { return }
+        let affectedPage = highlights.first(where: { $0.id == id })?.pageIndex
         try? database.updateHighlightColor(id: id, color: color)
         reloadAnnotationsFromDB(bookId: book.id)
         if selectedHighlight?.id == id {
             selectedHighlight = highlights.first { $0.id == id }
         }
+        syncHighlightAnnotations(forPageIndex: affectedPage)
         redrawPDFPages()
     }
 
     public func deleteHighlight(id: String) {
         guard let book = currentBook else { return }
+        let affectedPage = highlights.first(where: { $0.id == id })?.pageIndex
         try? database.softDeleteHighlight(id: id)
         if selectedHighlight?.id == id { selectedHighlight = nil }
         if editingNoteHighlight?.id == id { editingNoteHighlight = nil }
         if hoveredNotePreview?.note.highlightId == id { hoveredNotePreview = nil }
         reloadAnnotationsFromDB(bookId: book.id)
+        syncHighlightAnnotations(forPageIndex: affectedPage)
         redrawPDFPages()
     }
 

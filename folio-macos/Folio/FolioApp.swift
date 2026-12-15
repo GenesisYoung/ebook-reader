@@ -8,6 +8,23 @@ final class FolioAppDelegate: NSObject, NSApplicationDelegate {
     var pendingOpenURLs: [URL] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let rawArgs = Array(CommandLine.arguments.dropFirst())
+        if rawArgs.contains("--verify-highlights") || rawArgs.contains("--repair-highlights") {
+            let shouldRepair = rawArgs.contains("--repair-highlights")
+            Task { @MainActor [weak self] in
+                // Give AppState a tick to initialize if needed
+                try? await Task.sleep(for: .milliseconds(150))
+                if let db = self?.appState?.database {
+                    let (_, report) = HighlightAnnotationFactory.verifyAllDatabaseHighlights(database: db, repair: shouldRepair)
+                    print(report)
+                    let reportURL = FileManager.default.temporaryDirectory.appendingPathComponent("folio-verify-highlights.txt")
+                    try? report.write(to: reportURL, atomically: true, encoding: .utf8)
+                }
+                NSApp.terminate(nil)
+            }
+            return
+        }
+
         // Handle CLI file path arguments (excluding flags like -FolioUITestMode YES)
         let args = CommandLine.arguments.dropFirst()
         var cliURLs: [URL] = []
@@ -101,8 +118,12 @@ struct FolioApp: App {
         let fileName = args[idx + 1]
         let expectFullScreen = !args.contains("-FolioWindowedMode")
         let useSpread = args.contains("-FolioSpreadMode")
+        let useFitPage = args.contains("-FolioFitPage")
         let hideSidebar = args.contains("-FolioHideSidebar")
         let forceLight = args.contains("-FolioLightTheme")
+        let forceSepia = args.contains("-FolioSepiaTheme")
+        let forceDark = args.contains("-FolioDarkTheme")
+        let createTLCLHighlights = args.contains("-FolioDemoTLCLHighlights")
         let jumpPage: Int? = {
             if let jIdx = args.firstIndex(of: "-FolioJumpPage"), jIdx + 1 < args.count {
                 return Int(args[jIdx + 1])
@@ -120,9 +141,11 @@ struct FolioApp: App {
         }()
 
         Task { @MainActor in
-            if forceLight {
+            if forceLight || forceSepia || forceDark {
                 var s = appState.settings
-                s.theme = .light
+                if forceLight { s.theme = .light }
+                else if forceSepia { s.theme = .sepia }
+                else if forceDark { s.theme = .dark; s.darkPageMode = .invert }
                 appState.updateSettings(s)
             }
             // Wait up to 12s for book to finish loading
@@ -145,10 +168,39 @@ struct FolioApp: App {
             }
             if useSpread {
                 appState.readerController.setLayoutMode(.spread)
-                appState.readerController.setZoomMode(.fitWidth)
+                appState.readerController.setZoomMode(useFitPage ? .fitPage : .fitWidth)
+            } else if useFitPage {
+                appState.readerController.setZoomMode(.fitPage)
             }
             if let jumpPage {
                 appState.readerController.jumpToPage(jumpPage, recordHistory: false)
+            }
+            if createTLCLHighlights, let doc = appState.readerController.pdfDocument,
+               let p42 = doc.page(at: 42) {
+                let specs: [(String, HighlightColor, String?)] = [
+                    ("Move to the end of the text file", .purple, "Jump straight to EOF with G"),
+                    ("Page Down or space", .pink, nil),
+                    ("Scroll back one page", .green, nil),
+                    ("Search forward to the next occurrence of characters", .blue, nil),
+                ]
+                for (phrase, color, noteBody) in specs {
+                    if let match = doc.findString(phrase, withOptions: []).first(where: { $0.pages.contains(p42) }) {
+                        let qs = HighlightAnnotationFactory.quads(from: match, on: p42)
+                        let txt = HighlightAnnotationFactory.normalizedSelectionText(from: match, on: p42)
+                        if let hl = appState.readerController.createHighlight(pageIndex: 42, quads: qs, selectedText: txt, color: color),
+                           let noteBody {
+                            appState.readerController.saveNote(for: hl.id, body: noteBody)
+                        }
+                    }
+                }
+                // Also add a highlight on the left page (page 41) + bookmark on page 42
+                if let p41 = doc.page(at: 41),
+                   let leftMatch = doc.findString("less", withOptions: []).first(where: { $0.pages.contains(p41) }) {
+                    let qs = HighlightAnnotationFactory.quads(from: leftMatch, on: p41)
+                    let txt = HighlightAnnotationFactory.normalizedSelectionText(from: leftMatch, on: p41)
+                    _ = appState.readerController.createHighlight(pageIndex: 41, quads: qs, selectedText: txt, color: .yellow)
+                }
+                appState.readerController.toggleBookmarkOnCurrentPage()
             }
 
             // If full screen expected, wait for full-screen entry + 2s auto-hide

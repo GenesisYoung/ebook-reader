@@ -978,4 +978,363 @@ struct FolioIntegrationTests {
         reader.closeCurrentBook()
         window.close()
     }
+
+    @Test("A.7.1 & A.7.3: Selection round trip & crop-box corner mapping across non-zero crop and all 4 rotations")
+    func testHighlightSelectionRoundTripAndCornerMapping() throws {
+        // 1. fixture-rotated-offset.pdf: /Rotate 0/90/270 + non-zero MediaBox/CropBox
+        let rotURL = Self.fixturesDir().appendingPathComponent("fixture-rotated-offset.pdf")
+        let rotDoc = try #require(PDFDocument(url: rotURL))
+        let delegate = FolioPDFDocumentDelegate()
+        rotDoc.delegate = delegate
+
+        let testCrop = CropRect(x: 0.10, y: 0.15, w: 0.80, h: 0.75)
+
+        for i in 0..<rotDoc.pageCount {
+            let page = try #require(rotDoc.page(at: i) as? FolioPDFPage)
+            page.ensureOriginalGeometryCaptured()
+
+            let baseMatch = try #require(rotDoc.findString("ANCHOR", withOptions: []).first { $0.pages.contains(page) })
+            let baseBounds = baseMatch.bounds(for: page)
+            let baseQuads = HighlightAnnotationFactory.quads(from: baseMatch, on: page)
+            #expect(baseQuads.count == 1)
+            let qRect = baseQuads[0].boundingRect
+            #expect(abs(qRect.minX - baseBounds.minX) < 1.0)
+            #expect(abs(qRect.minY - baseBounds.minY) < 1.0)
+            #expect(abs(qRect.width - baseBounds.width) < 1.0)
+            #expect(abs(qRect.height - baseBounds.height) < 1.0)
+
+            // Apply non-zero origin crop + test all 4 in-app rotations
+            page.applyNormalizedCrop(testCrop)
+            let croppedBox = page.bounds(for: .cropBox)
+            #expect(croppedBox.minX > 0 && croppedBox.minY > 0)
+
+            for extraRot in [0, 90, 180, 270] {
+                page.applyInAppRotation(extraRot)
+
+                // A.7.1: Selection quads remain in unrotated PDF user space within 1 pt
+                let m = try #require(rotDoc.findString("ANCHOR", withOptions: []).first { $0.pages.contains(page) })
+                let qs = HighlightAnnotationFactory.quads(from: m, on: page)
+                #expect(!qs.isEmpty)
+                let u = qs.map(\.boundingRect).reduce(CGRect.null) { $0.union($1) }
+                #expect(abs(u.minX - baseBounds.minX) < 1.0)
+                #expect(abs(u.minY - baseBounds.minY) < 1.0)
+                #expect(abs(u.maxX - baseBounds.maxX) < 1.0)
+                #expect(abs(u.maxY - baseBounds.maxY) < 1.0)
+
+                // A.7.3: PDFPage.transform(for: .cropBox) maps the 4 cropBox corners to the 4 display corners
+                let b = page.bounds(for: .cropBox)
+                let effRot = ((page.rotation % 360) + 360) % 360
+                let dispW = (effRot == 90 || effRot == 270) ? b.height : b.width
+                let dispH = (effRot == 90 || effRot == 270) ? b.width : b.height
+                let t = page.transform(for: .cropBox)
+                let srcCorners = [
+                    CGPoint(x: b.minX, y: b.minY),
+                    CGPoint(x: b.maxX, y: b.minY),
+                    CGPoint(x: b.minX, y: b.maxY),
+                    CGPoint(x: b.maxX, y: b.maxY),
+                ]
+                let mapped = srcCorners.map { $0.applying(t) }
+                let expectedCorners = [
+                    CGPoint(x: 0, y: 0),
+                    CGPoint(x: dispW, y: 0),
+                    CGPoint(x: 0, y: dispH),
+                    CGPoint(x: dispW, y: dispH),
+                ]
+                for ec in expectedCorners {
+                    let found = mapped.contains { hypot($0.x - ec.x, $0.y - ec.y) < 0.5 }
+                    #expect(found, "Missing mapped corner \(ec) for page \(i) rot \(effRot); got \(mapped)")
+                }
+            }
+            page.applyInAppRotation(0)
+            page.applyNormalizedCrop(nil)
+        }
+    }
+
+    @Test("A.7.2: Rendered highlight pixel bounding box overlaps >= 95% with target text across crop, rotations, zooms, and two-up spreads")
+    @MainActor
+    func testHighlightRenderPixelOverlapAcrossCropRotationsAndSpreads() async throws {
+        _ = NSApplication.shared
+        let textURL = Self.fixturesDir().appendingPathComponent("fixture-text-300.pdf")
+        let doc = try #require(PDFDocument(url: textURL))
+        let delegate = FolioPDFDocumentDelegate()
+        doc.delegate = delegate
+
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+
+        func renderAndMeasureOverlap(page: FolioPDFPage, targetPhrase: String, scale: CGFloat) throws -> Double {
+            let match = try #require(doc.findString(targetPhrase, withOptions: []).first { $0.pages.contains(page) })
+            let quads = HighlightAnnotationFactory.quads(from: match, on: page)
+            #expect(!quads.isEmpty)
+
+            let hl = Highlight(
+                bookId: "test",
+                pageIndex: doc.index(for: page),
+                quads: quads,
+                selectedText: targetPhrase,
+                color: .purple
+            )
+            let b = page.bounds(for: .cropBox)
+            let rot = ((page.rotation % 360) + 360) % 360
+            let dispW = (rot == 90 || rot == 270) ? b.height : b.width
+            let dispH = (rot == 90 || rot == 270) ? b.width : b.height
+            let pw = max(1, Int((dispW * scale).rounded()))
+            let ph = max(1, Int((dispH * scale).rounded()))
+
+            func renderPageRGBA() -> [UInt8] {
+                var buf = [UInt8](repeating: 255, count: pw * ph * 4)
+                buf.withUnsafeMutableBytes { ptr in
+                    guard let base = ptr.baseAddress,
+                          let ctx = CGContext(
+                            data: base,
+                            width: pw,
+                            height: ph,
+                            bitsPerComponent: 8,
+                            bytesPerRow: pw * 4,
+                            space: cs,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                          ) else { return }
+                    ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+                    ctx.fill(CGRect(x: 0, y: 0, width: pw, height: ph))
+                    ctx.scaleBy(x: CGFloat(pw) / dispW, y: CGFloat(ph) / dispH)
+                    page.draw(with: .cropBox, to: ctx)
+                }
+                return buf
+            }
+
+            // 1. Render without highlight to measure the exact dark-on-white pixel bounding box of the target text line
+            HighlightAnnotationFactory.syncPageHighlights(
+                on: page,
+                highlights: [],
+                notesByHighlightId: [:],
+                theme: .light,
+                darkPageMode: .invert
+            )
+            let baseBuf = renderPageRGBA()
+
+            let unionPDF = quads.map(\.boundingRect).reduce(CGRect.null) { $0.union($1) }
+            let mappedCG = unionPDF.applying(page.transform(for: .cropBox))
+            let sx = CGFloat(pw) / dispW
+            let sy = CGFloat(ph) / dispH
+            let searchWindow = CGRect(
+                x: max(0, floor(mappedCG.minX * sx) - 2),
+                y: max(0, floor(CGFloat(ph) - mappedCG.maxY * sy) - 2),
+                width: ceil(mappedCG.width * sx) + 4,
+                height: ceil(mappedCG.height * sy) + 4
+            ).intersection(CGRect(x: 0, y: 0, width: pw, height: ph))
+
+            var textMinX = pw, textMaxX = -1, textMinY = ph, textMaxY = -1
+            for y in Int(searchWindow.minY)..<Int(searchWindow.maxY) {
+                let row = y * pw
+                for x in Int(searchWindow.minX)..<Int(searchWindow.maxX) {
+                    let i = (row + x) * 4
+                    if Int(baseBuf[i]) < 160 && Int(baseBuf[i + 1]) < 160 && Int(baseBuf[i + 2]) < 160 {
+                        if x < textMinX { textMinX = x }
+                        if x > textMaxX { textMaxX = x }
+                        if y < textMinY { textMinY = y }
+                        if y > textMaxY { textMaxY = y }
+                    }
+                }
+            }
+            guard textMinX <= textMaxX, textMinY <= textMaxY else { return 0.0 }
+            let textInkRect = CGRect(x: textMinX, y: textMinY, width: textMaxX - textMinX + 1, height: textMaxY - textMinY + 1)
+
+            // 2. Render with purple native PDFAnnotation(.highlight) and detect highlighted pixels
+            HighlightAnnotationFactory.syncPageHighlights(
+                on: page,
+                highlights: [hl],
+                notesByHighlightId: [:],
+                theme: .light,
+                darkPageMode: .invert
+            )
+            let buf = renderPageRGBA()
+
+            var minX = pw, maxX = -1, minY = ph, maxY = -1
+            for y in 0..<ph {
+                let row = y * pw
+                for x in 0..<pw {
+                    let i = (row + x) * 4
+                    // Any pixel altered by adding the highlight (purple significantly lowers green on both white & antialiased ink)
+                    let dg = Int(baseBuf[i + 1]) - Int(buf[i + 1])
+                    let bl = Int(buf[i + 2]), g = Int(buf[i + 1])
+                    if dg >= 8 && (bl - g) >= 5 {
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
+                }
+            }
+            guard minX <= maxX, minY <= maxY else { return 0.0 }
+            let drawnRect = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+            let inter = drawnRect.intersection(textInkRect)
+            guard !inter.isNull, textInkRect.width > 0, textInkRect.height > 0 else { return 0.0 }
+            return Double((inter.width * inter.height) / (textInkRect.width * textInkRect.height))
+        }
+
+        // Test left (page 1) and right (page 2) of a two-up spread across crop OFF/ON, all 4 rotations, and 100%/135%/200% scales
+        let crop = CropRect(x: 0.08, y: 0.06, w: 0.84, h: 0.88)
+        for (pageIdx, marker) in [(1, "FOLIO_SEARCH_TARGET_001"), (2, "FOLIO_SEARCH_TARGET_002")] {
+            let page = try #require(doc.page(at: pageIdx) as? FolioPDFPage)
+            page.ensureOriginalGeometryCaptured()
+
+            for applyCrop in [false, true] {
+                page.applyNormalizedCrop(applyCrop ? crop : nil)
+                for rot in [0, 90, 180, 270] {
+                    page.applyInAppRotation(rot)
+                    let scales: [CGFloat] = (rot == 0) ? [1.0, 1.35, 2.0] : [1.35]
+                    for s in scales {
+                        let overlap = try renderAndMeasureOverlap(page: page, targetPhrase: marker, scale: s)
+                        #expect(overlap >= 0.95, "Expected >=95% overlap for page \(pageIdx) crop=\(applyCrop) rot=\(rot) scale=\(s), got \(overlap)")
+                    }
+                }
+            }
+            page.applyInAppRotation(0)
+            page.applyNormalizedCrop(nil)
+        }
+
+        // Verify two-up spread with coverOffset ON and OFF in a live NSWindow + Fit Page / Fit Width
+        let db = try AppDatabase.inMemory()
+        let settings = try db.readSettings()
+        let importRes = await ImportController.importSingleFile(url: textURL, database: db, settings: settings)
+        guard case .imported(let book) = importRes.status else {
+            Issue.record("Expected imported text fixture")
+            return
+        }
+        let item = try #require(try db.fetchLibraryItems().first { $0.id == book.id })
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 60, y: 60, width: 1320, height: 860),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let pdfView = FolioPDFNSView(frame: window.contentView!.bounds)
+        pdfView.autoresizingMask = [.width, .height]
+        window.contentView?.addSubview(pdfView)
+
+        let reader = ReaderController(database: db, settings: settings)
+        reader.pdfView = pdfView
+        pdfView.controller = reader
+        reader.openBook(
+            item: item,
+            effectiveTheme: .light,
+            darkPageMode: .invert,
+            onMissingFile: { Issue.record("Unexpected missing file") },
+            onOpenError: { Issue.record("Unexpected error: \($0)") }
+        )
+        for _ in 0..<400 where (!reader.isLoaded || reader.isAutoCropping) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let liveDoc = try #require(reader.pdfDocument)
+        for (pIdx, phrase) in [(1, "FOLIO_SEARCH_TARGET_001"), (2, "FOLIO_SEARCH_TARGET_002")] {
+            let p = try #require(liveDoc.page(at: pIdx))
+            let m = try #require(liveDoc.findString(phrase, withOptions: []).first { $0.pages.contains(p) })
+            let qs = HighlightAnnotationFactory.quads(from: m, on: p)
+            _ = reader.createHighlight(pageIndex: pIdx, quads: qs, selectedText: phrase, color: .purple)
+            // Native on-screen annotation attached to page
+            let folioAnnots = p.annotations.filter { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) }
+            #expect(folioAnnots.count == 1)
+        }
+
+        reader.setLayoutMode(.spread)
+        for coverOffset in [true, false] {
+            if (reader.viewState?.coverOffset ?? true) != coverOffset {
+                reader.toggleCoverOffset()
+            }
+            reader.jumpToPage(1, recordHistory: false)
+            for mode in [ZoomMode.fitPage, ZoomMode.fitWidth] {
+                reader.setZoomMode(mode)
+                try await Task.sleep(for: .milliseconds(30))
+                // Verify both left and right page highlights map cleanly into PDFView coordinates
+                for pIdx in [1, 2] {
+                    let p = try #require(liveDoc.page(at: pIdx))
+                    let annot = try #require(p.annotations.first { HighlightAnnotationFactory.isFolioOnScreenHighlight($0) })
+                    let viewRect = pdfView.convert(annot.bounds, from: p)
+                    #expect(viewRect.width > 10 && viewRect.height > 4)
+                    // Hit-testing center of painted annotation resolves to the exact highlight
+                    let centerInPDF = pdfView.convert(NSPoint(x: viewRect.midX, y: viewRect.midY), to: p)
+                    let hit = reader.hitTestHighlight(pageIndex: pIdx, pdfPoint: centerInPDF)
+                    #expect(hit?.pageIndex == pIdx)
+                }
+            }
+        }
+
+        reader.closeCurrentBook()
+        window.close()
+    }
+
+    @Test("A.8: Highlight verification detects drifted quads and safely re-anchors preserving metadata")
+    func testHighlightVerificationAndSafeReAnchoring() throws {
+        let textURL = Self.fixturesDir().appendingPathComponent("fixture-text-300.pdf")
+        let doc = try #require(PDFDocument(url: textURL))
+        let page = try #require(doc.page(at: 5))
+        let phrase = "FOLIO_SEARCH_TARGET_005"
+        let match = try #require(doc.findString(phrase, withOptions: []).first { $0.pages.contains(page) })
+        let trueQuads = HighlightAnnotationFactory.quads(from: match, on: page)
+        #expect(!trueQuads.isEmpty)
+
+        let db = try AppDatabase.inMemory()
+        let book = Book(id: String(repeating: "f", count: 64), title: "TextFixture", pageCount: 300, fileSize: 1000)
+        let loc = BookLocation(bookId: book.id, path: textURL.path, fileSize: 1000, fileMtime: 1, lastSeenAt: 1)
+        _ = try db.importBook(book, location: loc)
+
+        // Seed one intentionally drifted highlight (simulating old characterBounds offset bug)
+        let driftedRect = trueQuads[0].boundingRect.offsetBy(dx: -45, dy: 28)
+        let originalUpdatedAt: Int64 = 1_700_000_000_000
+        let drifted = Highlight(
+            bookId: book.id,
+            pageIndex: 5,
+            quads: [Quad(rect: driftedRect)],
+            selectedText: phrase,
+            color: .purple,
+            createdAt: originalUpdatedAt,
+            updatedAt: originalUpdatedAt
+        )
+        try db.saveHighlight(drifted)
+
+        // 1. Verify-only pass detects offset mismatch (> 2 pt) without modifying DB
+        let checkEntries = HighlightAnnotationFactory.verifyHighlights(
+            forBook: book,
+            in: doc,
+            highlights: [drifted],
+            database: db,
+            repair: false
+        )
+        #expect(checkEntries.count == 1)
+        #expect(checkEntries[0].status == .offsetMismatch)
+        #expect((checkEntries[0].maxDeltaPt ?? 0) > 20.0)
+
+        // 2. Repair pass re-anchors quads and preserves id, selected_text, color, and timestamps
+        let repairEntries = HighlightAnnotationFactory.verifyHighlights(
+            forBook: book,
+            in: doc,
+            highlights: [drifted],
+            database: db,
+            repair: true
+        )
+        #expect(repairEntries.count == 1)
+        #expect(repairEntries[0].status == .repaired)
+
+        let afterList = try db.fetchHighlights(bookId: book.id)
+        #expect(afterList.count == 1)
+        let repaired = afterList[0]
+        #expect(repaired.id == drifted.id)
+        #expect(repaired.selectedText == drifted.selectedText)
+        #expect(repaired.color == drifted.color)
+        #expect(repaired.createdAt == originalUpdatedAt)
+        #expect(repaired.updatedAt == originalUpdatedAt)
+
+        // 3. Re-verifying after repair passes with delta < 1 pt
+        let postEntries = HighlightAnnotationFactory.verifyHighlights(
+            forBook: book,
+            in: doc,
+            highlights: [repaired],
+            database: db,
+            repair: false
+        )
+        #expect(postEntries.count == 1)
+        #expect(postEntries[0].status == .ok)
+        #expect((postEntries[0].maxDeltaPt ?? 99) < 1.0)
+    }
 }

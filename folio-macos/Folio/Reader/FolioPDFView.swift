@@ -831,38 +831,10 @@ public final class FolioPDFNSView: PDFView {
             return
         }
 
-        var charBoxes: [CGRect] = []
-        let rangeCount = sel.numberOfTextRanges(on: firstPage)
-        var rawTextParts: [String] = []
-        let pageString = (firstPage.string ?? "") as NSString
-
-        for rIdx in 0..<rangeCount {
-            let range = sel.range(at: rIdx, on: firstPage)
-            guard range.location != NSNotFound, range.length > 0 else { continue }
-            if range.location + range.length <= pageString.length {
-                rawTextParts.append(pageString.substring(with: range))
-            }
-            for offset in 0..<range.length {
-                let b = firstPage.characterBounds(at: range.location + offset)
-                if !b.isNull && !b.isEmpty && b.width > 0 && b.height > 0 {
-                    charBoxes.append(b)
-                }
-            }
-        }
-
-        // Fallback to line selections if character ranges are empty
-        if charBoxes.isEmpty {
-            for lineSel in sel.selectionsByLine() where lineSel.pages.contains(firstPage) {
-                let b = lineSel.bounds(for: firstPage)
-                if !b.isNull && !b.isEmpty {
-                    charBoxes.append(b)
-                }
-            }
-        }
-
-        let quads = QuadBuilder.buildQuads(from: charBoxes)
-        let rawText = rawTextParts.isEmpty ? (sel.string ?? "") : rawTextParts.joined(separator: "\n")
-        let normalized = QuadBuilder.normalizeSelectedText(rawText)
+        // Build unrotated PDF user-space quads via selectionsByLine() + bounds(for:)
+        // (avoids PDFKit's characterBounds(at:) index divergence from page.string on tables/ligatures).
+        let quads = HighlightAnnotationFactory.quads(from: sel, on: firstPage)
+        let normalized = HighlightAnnotationFactory.normalizedSelectionText(from: sel, on: firstPage)
 
         guard !quads.isEmpty, !normalized.isEmpty else {
             controller?.activeTextSelection = nil

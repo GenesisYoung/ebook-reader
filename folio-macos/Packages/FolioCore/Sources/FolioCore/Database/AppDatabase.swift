@@ -23,10 +23,12 @@ public struct DatabaseOpenResult: Sendable {
 public final class AppDatabase: @unchecked Sendable {
     public let dbWriter: any DatabaseWriter
     public let isReadOnly: Bool
+    public let databaseURL: URL?
 
-    public init(dbWriter: any DatabaseWriter, isReadOnly: Bool = false) {
+    public init(dbWriter: any DatabaseWriter, isReadOnly: Bool = false, databaseURL: URL? = nil) {
         self.dbWriter = dbWriter
         self.isReadOnly = isReadOnly
+        self.databaseURL = databaseURL
     }
 
     /// Standard macOS sandboxed database path (Section 3.3):
@@ -66,7 +68,7 @@ public final class AppDatabase: @unchecked Sendable {
         let pool = try DatabasePool(path: url.path, configuration: config)
         do {
             try DatabaseMigrations.migrate(pool)
-            return DatabaseOpenResult(database: AppDatabase(dbWriter: pool, isReadOnly: false))
+            return DatabaseOpenResult(database: AppDatabase(dbWriter: pool, isReadOnly: false, databaseURL: url))
         } catch {
             // Section 2.13: Back up original database and start in read-only mode.
             let backupPath = backupDatabaseFile(at: url)
@@ -76,7 +78,7 @@ public final class AppDatabase: @unchecked Sendable {
             roConfig.busyMode = .timeout(5.0)
             let roQueue = try DatabaseQueue(path: url.path, configuration: roConfig)
             return DatabaseOpenResult(
-                database: AppDatabase(dbWriter: roQueue, isReadOnly: true),
+                database: AppDatabase(dbWriter: roQueue, isReadOnly: true, databaseURL: url),
                 isReadOnlyRecovery: true,
                 backupPath: backupPath,
                 migrationErrorMessage: error.localizedDescription
@@ -108,6 +110,26 @@ public final class AppDatabase: @unchecked Sendable {
             .appendingPathComponent("\(url.lastPathComponent).bak-\(ts)")
         try? FileManager.default.copyItem(at: url, to: backupURL)
         return backupURL.path
+    }
+
+    /// Creates a self-contained SQLite backup via `VACUUM INTO` before any repair write.
+    public func backupBeforeRepair(tag: String = "pre-highlight-repair") -> URL? {
+        guard let url = databaseURL, !isReadOnly else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let ts = formatter.string(from: Date())
+        let backupURL = url.deletingLastPathComponent()
+            .appendingPathComponent("\(url.lastPathComponent).\(tag)-\(ts).bak")
+        do {
+            try dbWriter.writeWithoutTransaction { db in
+                try db.execute(sql: "VACUUM INTO ?", arguments: [backupURL.path])
+            }
+            return backupURL
+        } catch {
+            try? FileManager.default.copyItem(at: url, to: backupURL)
+            return FileManager.default.fileExists(atPath: backupURL.path) ? backupURL : nil
+        }
     }
 
     // MARK: - Settings
@@ -571,6 +593,30 @@ public final class AppDatabase: @unchecked Sendable {
         guard !isReadOnly else { return }
         try dbWriter.write { db in
             try HighlightRecord(from: highlight).save(db)
+        }
+    }
+
+    public func fetchAllActiveHighlights() throws -> [Highlight] {
+        try dbWriter.read { db in
+            try HighlightRecord
+                .filter(Column("deleted_at") == nil)
+                .order(Column("book_id").asc, Column("page_index").asc, Column("created_at").asc)
+                .fetchAll(db)
+                .map { $0.toModel() }
+        }
+    }
+
+    /// Re-anchors a highlight's stored quads without altering Linux-compatible metadata
+    /// (`id`, `selected_text`, `color`, `created_at`, `updated_at`, `deleted_at`).
+    public func updateHighlightQuadsPreservingMetadata(id: String, quads: [Quad]) throws {
+        guard !isReadOnly, !quads.isEmpty else { return }
+        let rounded = quads.map { $0.roundedTo3Decimals() }
+        let encoded = String(decoding: try JSONEncoder().encode(rounded), as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: "UPDATE highlights SET quads = ? WHERE id = ?",
+                arguments: [encoded, id]
+            )
         }
     }
 

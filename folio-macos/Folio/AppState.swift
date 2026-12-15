@@ -358,6 +358,7 @@ public final class AppState: ObservableObject {
                 reloadLibrary()
                 if let activeId = readerController.currentBook?.id {
                     readerController.reloadAnnotationsFromDB(bookId: activeId)
+                    readerController.syncHighlightAnnotations()
                     readerController.pdfView?.documentView?.needsDisplay = true
                 }
                 showToast("Imported annotations for \(importedBooks) book(s)")

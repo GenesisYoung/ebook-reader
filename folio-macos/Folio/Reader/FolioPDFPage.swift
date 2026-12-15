@@ -143,63 +143,70 @@ public final class FolioPDFPage: PDFPage {
         let theme = provider.currentEffectiveTheme()
         let darkMode = provider.currentDarkPageMode()
 
-        // 0. Section 2.4 & 4.6 P1: Keep images in original colors (dimmed) in dark invert mode for text PDFs
-        if theme == .dark && darkMode == .invert && provider.shouldPreserveDarkModeImages() {
-            drawPreInvertedImageRegions(in: context, box: box)
-        }
-
-        // 1. Draw highlights in PDF user space (unaffected by cropBox / rotation / zoom)
+        // PDFKit passes `context` in display-box coordinates (origin at `(cropBox.minX, cropBox.minY)`
+        // and already rotated by `page.rotation`), and restores GState after `super.draw(with:to:)`.
+        // Concatenate `self.transform(for: box)` before drawing anything in unrotated PDF user space
+        // so crop boxes with non-zero origin and all four rotations map identically to PDF text & annotations.
         let pageHighlights = provider.highlights(forPageIndex: idx)
         let highContrast = provider.shouldUseHighContrastOutlines()
-        if !pageHighlights.isEmpty {
-            context.saveGState()
-            for hl in pageHighlights {
-                let style = ThemeRenderer.shared.highlightDrawColor(
-                    for: hl.color,
-                    theme: theme,
-                    darkPageMode: darkMode
-                )
-                context.setBlendMode(style.blendMode)
-                context.setFillColor(style.color.cgColor)
-                for quad in hl.quads {
-                    let pts = quad.polygonPoints
-                    guard pts.count == 4 else { continue }
-                    context.beginPath()
-                    context.move(to: pts[0])
-                    context.addLine(to: pts[1])
-                    context.addLine(to: pts[2])
-                    context.addLine(to: pts[3])
-                    context.closePath()
-                    context.fillPath()
+        let needsDarkImages = (theme == .dark && darkMode == .invert && provider.shouldPreserveDarkModeImages())
+        let hasNotedHighlights = pageHighlights.contains { hl in
+            guard let note = provider.noteForHighlight(id: hl.id) else { return false }
+            return !note.body.isEmpty
+        }
 
-                    // Section 2.12: 1 px outline around highlights in high contrast mode
+        if needsDarkImages || (highContrast && !pageHighlights.isEmpty) || hasNotedHighlights {
+            context.saveGState()
+            context.concatenate(self.transform(for: box))
+
+            // 0. Section 2.4 & 4.6 P1: Keep images in original colors (dimmed) in dark invert mode for text PDFs
+            if needsDarkImages {
+                drawPreInvertedImageRegions(in: context, box: box)
+            }
+
+            // 1. Highlights themselves are rendered natively by PDFKit via `PDFAnnotation(.highlight)`
+            //    (HighlightAnnotationFactory). Here we only paint optional High-Contrast 1 px outlines
+            //    and margin note indicator icons in the exact same PDF user space.
+            if !pageHighlights.isEmpty {
+                for hl in pageHighlights {
                     if highContrast {
+                        let style = ThemeRenderer.shared.highlightDrawColor(
+                            for: hl.color,
+                            theme: theme,
+                            darkPageMode: darkMode
+                        )
                         context.saveGState()
                         context.setBlendMode(.normal)
                         context.setStrokeColor(style.color.withAlphaComponent(0.95).cgColor)
                         context.setLineWidth(1.0)
-                        context.beginPath()
-                        context.move(to: pts[0])
-                        context.addLine(to: pts[1])
-                        context.addLine(to: pts[2])
-                        context.addLine(to: pts[3])
-                        context.closePath()
-                        context.strokePath()
+                        for quad in hl.quads {
+                            let pts = quad.polygonPoints
+                            guard pts.count == 4 else { continue }
+                            context.beginPath()
+                            context.move(to: pts[0])
+                            context.addLine(to: pts[1])
+                            context.addLine(to: pts[2])
+                            context.addLine(to: pts[3])
+                            context.closePath()
+                            context.strokePath()
+                        }
                         context.restoreGState()
                     }
-                }
 
-                // Draw margin note indicator icon if this highlight has an attached note (Section 2.7)
-                if let note = provider.noteForHighlight(id: hl.id),
-                   !note.body.isEmpty,
-                   let iconRect = noteIconRect(for: hl, box: box) {
-                    drawNoteMarginIcon(in: context, rect: iconRect, color: hl.color, theme: theme, darkMode: darkMode)
+                    // Draw margin note indicator icon if this highlight has an attached note (Section 2.7)
+                    if let note = provider.noteForHighlight(id: hl.id),
+                       !note.body.isEmpty,
+                       let iconRect = noteIconRect(for: hl, box: box) {
+                        drawNoteMarginIcon(in: context, rect: iconRect, color: hl.color, theme: theme, darkMode: darkMode)
+                    }
                 }
             }
+
             context.restoreGState()
         }
 
-        // 2. Draw top-right bookmark ribbon badge if bookmarked (Section 2.7)
+        // 2. Draw top-right bookmark ribbon badge in display-box coordinates (always visual top-right
+        //    regardless of cropBox origin or rotation).
         if provider.isBookmarked(pageIndex: idx) {
             drawBookmarkBadge(in: context, box: box, theme: theme, darkMode: darkMode)
         }
@@ -342,8 +349,12 @@ public final class FolioPDFPage: PDFPage {
         theme: EffectiveTheme,
         darkMode: DarkPageMode
     ) {
+        // Context is in display-box coordinates: (0, 0) is visual bottom-left and (dispW, dispH)
+        // is visual top-right for all cropBoxes and rotations (0/90/180/270).
         let rect = bounds(for: box)
         let rot = ((rotation % 360) + 360) % 360
+        let dispW = (rot == 90 || rot == 270) ? rect.height : rect.width
+        let dispH = (rot == 90 || rot == 270) ? rect.width : rect.height
         let ribbonW: CGFloat = 14
         let ribbonH: CGFloat = 24
         let inset: CGFloat = 18
@@ -358,20 +369,7 @@ public final class FolioPDFPage: PDFPage {
         }
         context.setFillColor(badgeColor)
 
-        switch rot {
-        case 90:
-            context.translateBy(x: rect.maxX - inset, y: rect.minY + inset)
-            context.rotate(by: -.pi / 2)
-        case 180:
-            context.translateBy(x: rect.minX + inset, y: rect.minY + inset)
-            context.rotate(by: .pi)
-        case 270:
-            context.translateBy(x: rect.minX + inset, y: rect.maxY - inset)
-            context.rotate(by: .pi / 2)
-        default:
-            context.translateBy(x: rect.maxX - inset, y: rect.maxY)
-        }
-
+        context.translateBy(x: dispW - inset, y: dispH)
         context.beginPath()
         context.move(to: CGPoint(x: -ribbonW, y: 0))
         context.addLine(to: CGPoint(x: 0, y: 0))

@@ -58,33 +58,15 @@ public enum AnnotatedPDFExporter {
                   let page = doc.page(at: hl.pageIndex),
                   !hl.quads.isEmpty else { continue }
 
-            let unionBounds = hl.quads
-                .map(\.boundingRect)
-                .reduce(CGRect.null) { $0.union($1) }
-            guard !unionBounds.isNull && !unionBounds.isEmpty else { continue }
-
-            let annot = PDFAnnotation(bounds: unionBounds, forType: .highlight, withProperties: nil)
-            // Section 4.7: PDFKit expects quadrilateralPoints relative to annotation.bounds.origin
-            var relPoints: [NSValue] = []
-            relPoints.reserveCapacity(hl.quads.count * 4)
-            let ox = unionBounds.origin.x
-            let oy = unionBounds.origin.y
-            for q in hl.quads {
-                // Acrobat /QuadPoints order: TL, TR, BL, BR
-                let corners = [q.topLeft, q.topRight, q.bottomLeft, q.bottomRight]
-                for pt in corners {
-                    relPoints.append(NSValue(point: NSPoint(x: pt.x - ox, y: pt.y - oy)))
-                }
-            }
-            annot.quadrilateralPoints = relPoints
-
             let rgb = hl.color.rgb
-            annot.color = NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.40)
-            annot.userName = "Folio"
-            annot.setValue(hl.id, forAnnotationKey: .name)
-            if let note = notesByHighlightId[hl.id], note.deletedAt == nil, !note.body.isEmpty {
-                annot.contents = note.body
-            }
+            let exportColor = NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.40)
+            let noteBody = notesByHighlightId[hl.id].flatMap { $0.deletedAt == nil ? $0.body : nil }
+            guard let annot = HighlightAnnotationFactory.makeHighlightAnnotation(
+                from: hl,
+                color: exportColor,
+                noteBody: noteBody,
+                isOnScreenOnly: false
+            ) else { continue }
 
             page.addAnnotation(annot)
             highlightsWritten += 1

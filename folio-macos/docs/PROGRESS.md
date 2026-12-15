@@ -182,3 +182,42 @@ Tested on `Computer Systems: A Programmer's Perspective (3rd)` (1,122 pages, pag
 - `FolioCoreTests`: **40/40 tests in 8 suites passed** (including 6 new `FitScaleCalculatorTests` and 2 new `AutoCropTests` for `textContentBox` + union odd/even aggregation)
 - `FolioTests`: **20/20 integration, smoke, full-screen & spread fit/crop/sharpness tests passed** (including `testSpreadFitWidthAutoCropAndSharpness`)
 - Total automated tests: **60/60 passing (100%)**
+
+---
+
+## Highlight Offset Fix (Part A — 2026-12-15)
+
+### Root Cause & Chosen Fix (`DEC-011`)
+- **Step 0 Diagnosis**: Confirmed two interacting bugs on `TLCL-25.12A.pdf` page 42 with margin crop active (`cropBox = (94.248, 57.816, 459.0, 675.576)`):
+  1. `FolioPDFPage.draw(with:to:)` drew raw PDF user-space coordinates into PDFKit's display-box CGContext without `self.transform(for: box)`, shifting overlays by `(+94.25 pt, +57.82 pt)`.
+  2. `FolioPDFNSView.handleSelectionChanged` indexed `page.characterBounds(at:)` with `selection.range(at:on:)`, which diverged on table text in `TLCL-25.12A.pdf` (`0.839×` width split across rows), whereas `selection.selectionsByLine()` + `lineSel.bounds(for: page)` returned the exact unrotated box `(242.0, 551.958, 148.836, 13.776)` across crop and all 4 rotations.
+- **Fix (Option 1)**:
+  - Shared `HighlightAnnotationFactory` creates view-only native `PDFAnnotation(.highlight)` instances for on-screen rendering (`ReaderController.syncHighlightAnnotations`, O(1) single-page updates, never written to source PDF) and shares the exact quad-point packing with `AnnotatedPDFExporter`.
+  - `handleSelectionChanged` now builds quads exclusively via `selectionsByLine()` + `bounds(for:)`.
+  - `FolioPDFPage.draw(with:to:)` wraps note margin icons, high-contrast outlines, and dark-mode image overlays in `context.concatenate(self.transform(for: box))` and renders bookmark ribbons at visual top-right in display-box coordinates.
+  - Added `--verify-highlights` / `--repair-highlights` and safe on-open DB-backed re-anchoring (`VACUUM INTO` backup before updating only `quads`, preserving `id`, `selected_text`, `color`, `created_at`, `updated_at`).
+
+### A.8 Verification Report (Live User DB)
+Before repair, all 3 saved TLCL page 42 highlights had drifted `characterBounds(at:)` quads (up to `124.5 pt` mismatch). After automatic backup (`library.sqlite.pre-highlight-repair-20261215-003915.bak`) and re-anchoring, `--verify-highlights` reported:
+```text
+=== FOLIO HIGHLIGHT VERIFICATION REPORT (repair=false) ===
+Total active highlights checked: 3
+[ok] book="The Linux Command Line, 7th Internet Edition" page=42 id=bf8d28cd-75c7-43f8-a4d2-99b292ce503c matches=1 max_delta=0.00 pt text="Move to the end of the text file"
+[ok] book="The Linux Command Line, 7th Internet Edition" page=42 id=69ac43ab-cfc5-42ad-a37c-c5a401e4a14a matches=1 max_delta=0.00 pt text="Move to the end of the text file"
+[ok] book="The Linux Command Line, 7th Internet Edition" page=42 id=24f7af25-b119-47d3-8222-72cb00b38e10 matches=1 max_delta=0.00 pt text="Scroll up one line"
+Summary: ok=3 repaired=0 mismatch=0 ambiguous_or_missing=0
+============================================================
+```
+
+### A.9 Verification Screenshots (`TLCL-25.12A.pdf`, Page 42, Two-Up Spread, Fit Page, Margin Crop ON)
+
+#### Light Theme (4 right-page colors + note margin icon + left-page yellow highlight)
+![TLCL Highlights Light](screenshots/tlcl-highlights-light.png)
+
+#### Dark Invert Theme (All 5 highlight colors + note icon aligned & readable)
+![TLCL Highlights Dark](screenshots/tlcl-highlights-dark.png)
+
+### Part A Test Summary
+- `FolioCoreTests`: **40/40 tests in 8 suites passed**
+- `FolioTests`: **23/23 tests passed** (added A.7.1/A.7.3 selection round trip & corner mapping, A.7.2 >=95% pixel overlap across crop/rotations/scales/spreads, and A.8 verification & safe re-anchoring)
+- Total automated tests: **63/63 passing (100%)**
