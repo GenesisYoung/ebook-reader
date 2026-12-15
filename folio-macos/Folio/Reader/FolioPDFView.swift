@@ -918,6 +918,186 @@ public final class FolioPDFNSView: PDFView {
         controller?.hoveredNotePreview = nil
     }
 
+    /// Invalidates PDFKit's cached annotation tiles and display rect for `page` after annotation changes (R3).
+    public func invalidateAnnotations(on page: PDFPage) {
+        annotationsChanged(on: page)
+        let pageRectInView = convert(page.bounds(for: .cropBox), from: page)
+        if !pageRectInView.isNull && !pageRectInView.isEmpty {
+            setNeedsDisplay(pageRectInView)
+            if let docView = documentView {
+                let rectInDoc = convert(pageRectInView, to: docView)
+                docView.setNeedsDisplay(rectInDoc)
+            }
+        } else {
+            needsDisplay = true
+            documentView?.needsDisplay = true
+        }
+    }
+
+    // MARK: - Context Menu Interception (Prevents PDFKit in-memory _removeMarkup:/_addNote: bypassing SQLite)
+
+    private var contextMenuHighlight: Highlight?
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu(title: "Folio")
+        let clickPt = convert(event.locationInWindow, from: nil)
+        contextMenuHighlight = nil
+
+        // 1. Active text selection menu
+        if let sel = controller?.activeTextSelection, !sel.selectedText.isEmpty {
+            let copyItem = NSMenuItem(title: "Copy", action: #selector(contextCopySelection), keyEquivalent: "")
+            copyItem.target = self
+            menu.addItem(copyItem)
+
+            let hlMenu = NSMenu(title: "Highlight")
+            for color in HighlightColor.allCases {
+                let item = NSMenuItem(
+                    title: color.rawValue.capitalized,
+                    action: #selector(contextHighlightSelection(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = color.rawValue
+                hlMenu.addItem(item)
+            }
+            let hlParent = NSMenuItem(title: "Highlight", action: nil, keyEquivalent: "")
+            hlParent.submenu = hlMenu
+            menu.addItem(hlParent)
+
+            let addNoteItem = NSMenuItem(title: "Add Note…", action: #selector(contextAddNoteToSelection), keyEquivalent: "")
+            addNoteItem.target = self
+            menu.addItem(addNoteItem)
+            menu.addItem(.separator())
+        } else if let doc = document,
+                  let targetPage = page(for: clickPt, nearest: false) {
+            // 2. Existing Folio highlight hit-test menu (routes Remove/Recolor/Note through ReaderController + SQLite)
+            let pageIndex = doc.index(for: targetPage)
+            let pdfPoint = convert(clickPt, to: targetPage)
+            if let hit = controller?.hitTestHighlight(pageIndex: pageIndex, pdfPoint: pdfPoint) {
+                contextMenuHighlight = hit
+                let hasNote = controller?.notesByHighlightId[hit.id] != nil
+
+                let removeItem = NSMenuItem(title: "Remove Highlight", action: #selector(contextRemoveHighlight), keyEquivalent: "")
+                removeItem.target = self
+                menu.addItem(removeItem)
+
+                let colorMenu = NSMenu(title: "Change Color")
+                for color in HighlightColor.allCases {
+                    let item = NSMenuItem(
+                        title: color.rawValue.capitalized,
+                        action: #selector(contextChangeHighlightColor(_:)),
+                        keyEquivalent: ""
+                    )
+                    item.target = self
+                    item.representedObject = color.rawValue
+                    item.state = (color == hit.color) ? .on : .off
+                    colorMenu.addItem(item)
+                }
+                let colorParent = NSMenuItem(title: "Change Color", action: nil, keyEquivalent: "")
+                colorParent.submenu = colorMenu
+                menu.addItem(colorParent)
+
+                let noteItem = NSMenuItem(
+                    title: hasNote ? "Edit Note…" : "Add Note…",
+                    action: #selector(contextEditHighlightNote),
+                    keyEquivalent: ""
+                )
+                noteItem.target = self
+                menu.addItem(noteItem)
+
+                if hasNote {
+                    let delNoteItem = NSMenuItem(title: "Delete Note", action: #selector(contextDeleteHighlightNote), keyEquivalent: "")
+                    delNoteItem.target = self
+                    menu.addItem(delNoteItem)
+                }
+
+                let copyHLItem = NSMenuItem(title: "Copy Text", action: #selector(contextCopyHighlightText), keyEquivalent: "")
+                copyHLItem.target = self
+                menu.addItem(copyHLItem)
+                menu.addItem(.separator())
+            }
+        }
+
+        // 3. Safe Folio zoom & navigation items (routed through ReaderController so BookViewState stays in sync)
+        let fitW = NSMenuItem(title: "Fit Width", action: #selector(contextFitWidth), keyEquivalent: "")
+        fitW.target = self
+        menu.addItem(fitW)
+
+        let fitP = NSMenuItem(title: "Fit Page", action: #selector(contextFitPage), keyEquivalent: "")
+        fitP.target = self
+        menu.addItem(fitP)
+
+        let zoomInItem = NSMenuItem(title: "Zoom In", action: #selector(contextZoomIn), keyEquivalent: "")
+        zoomInItem.target = self
+        menu.addItem(zoomInItem)
+
+        let zoomOutItem = NSMenuItem(title: "Zoom Out", action: #selector(contextZoomOut), keyEquivalent: "")
+        zoomOutItem.target = self
+        menu.addItem(zoomOutItem)
+
+        return menu
+    }
+
+    @objc private func contextCopySelection() {
+        controller?.copyActiveSelectionText()
+    }
+
+    @objc private func contextHighlightSelection(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let color = HighlightColor(rawValue: raw) else { return }
+        _ = controller?.createHighlightFromCurrentSelection(color: color)
+    }
+
+    @objc private func contextAddNoteToSelection() {
+        _ = controller?.createHighlightFromCurrentSelection(openNoteEditor: true)
+    }
+
+    @objc private func contextRemoveHighlight() {
+        guard let hl = contextMenuHighlight else { return }
+        contextMenuHighlight = nil
+        controller?.deleteHighlight(id: hl.id)
+    }
+
+    @objc private func contextChangeHighlightColor(_ sender: NSMenuItem) {
+        guard let hl = contextMenuHighlight,
+              let raw = sender.representedObject as? String,
+              let color = HighlightColor(rawValue: raw) else { return }
+        controller?.changeHighlightColor(id: hl.id, color: color)
+    }
+
+    @objc private func contextEditHighlightNote() {
+        guard let hl = contextMenuHighlight else { return }
+        controller?.editingNoteHighlight = hl
+        controller?.selectedHighlight = nil
+    }
+
+    @objc private func contextDeleteHighlightNote() {
+        guard let hl = contextMenuHighlight else { return }
+        controller?.deleteNote(for: hl.id)
+    }
+
+    @objc private func contextCopyHighlightText() {
+        guard let hl = contextMenuHighlight else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(hl.selectedText, forType: .string)
+    }
+
+    @objc private func contextFitWidth() {
+        controller?.setZoomMode(.fitWidth)
+    }
+
+    @objc private func contextFitPage() {
+        controller?.setZoomMode(.fitPage)
+    }
+
+    @objc private func contextZoomIn() {
+        controller?.zoomIn()
+    }
+
+    @objc private func contextZoomOut() {
+        controller?.zoomOut()
+    }
+
     // MARK: - Search Highlighting (Section 2.6 & 4.3)
 
     public func showSearchMatches(allMatches: [SearchMatch], currentMatch: SearchMatch?, in doc: PDFDocument) {

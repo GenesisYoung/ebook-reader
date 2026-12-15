@@ -117,34 +117,114 @@ public enum HighlightAnnotationFactory {
         annotation.value(forAnnotationKey: folioHighlightIdKey) as? String
     }
 
-    /// Removes all view-only Folio highlight annotations from `page` and installs fresh ones matching `highlights`.
-    /// Native annotations originally present in the user's PDF are never touched.
+    /// Idempotently reconciles view-only Folio highlight annotations on `page` against active DB highlights.
+    /// - Removes any on-screen Folio annotation whose `FolioHighlightId` is not active (or is a duplicate ID).
+    /// - Updates existing annotations whose geometry/color/contents changed, and adds missing active IDs.
+    /// - Never touches native annotations originally present in the user's PDF (no `FolioHighlightId` key).
+    /// - Returns `true` if `page.annotations` was mutated (so the caller can notify `PDFView.annotationsChanged(on:)`).
+    @discardableResult
     public static func syncPageHighlights(
         on page: PDFPage,
         highlights: [Highlight],
         notesByHighlightId: [String: Note],
         theme: EffectiveTheme,
         darkPageMode: DarkPageMode
-    ) {
-        for existing in page.annotations where isFolioOnScreenHighlight(existing) {
-            page.removeAnnotation(existing)
+    ) -> Bool {
+        let activeHighlights = highlights.filter { $0.deletedAt == nil && !$0.quads.isEmpty }
+        let activeById = Dictionary(uniqueKeysWithValues: activeHighlights.map { ($0.id, $0) })
+
+        var didMutate = false
+        var existingById: [String: PDFAnnotation] = [:]
+
+        // 1. Remove any Folio annotation not in active set, or duplicate annotations sharing the same ID
+        for annot in page.annotations where isFolioOnScreenHighlight(annot) {
+            guard let id = highlightId(of: annot), activeById[id] != nil else {
+                page.removeAnnotation(annot)
+                didMutate = true
+                continue
+            }
+            if existingById[id] != nil {
+                page.removeAnnotation(annot)
+                didMutate = true
+            } else {
+                existingById[id] = annot
+            }
         }
-        for hl in highlights where hl.deletedAt == nil {
+
+        // 2. Add missing active highlights or replace ones whose bounds/quads/color/contents changed
+        for hl in activeHighlights {
             let style = ThemeRenderer.shared.highlightDrawColor(
                 for: hl.color,
                 theme: theme,
                 darkPageMode: darkPageMode
             )
-            let noteBody = notesByHighlightId[hl.id].flatMap { $0.deletedAt == nil ? $0.body : nil }
-            if let annot = makeHighlightAnnotation(
+            let noteBody = notesByHighlightId[hl.id].flatMap { $0.deletedAt == nil && !$0.body.isEmpty ? $0.body : nil }
+            guard let desired = makeHighlightAnnotation(
                 from: hl,
                 color: style.color,
                 noteBody: noteBody,
                 isOnScreenOnly: true
-            ) {
-                page.addAnnotation(annot)
+            ) else { continue }
+
+            if let existing = existingById[hl.id] {
+                let sameBounds = rectsApproximatelyEqual(existing.bounds, desired.bounds)
+                let sameQuads = quadPointsApproximatelyEqual(existing.quadrilateralPoints, desired.quadrilateralPoints)
+                let sameColor = colorsApproximatelyEqual(existing.color, desired.color)
+                let sameContents = (existing.contents ?? "") == (desired.contents ?? "")
+                if !sameBounds || !sameQuads {
+                    page.removeAnnotation(existing)
+                    page.addAnnotation(desired)
+                    didMutate = true
+                } else if !sameColor || !sameContents {
+                    existing.color = desired.color
+                    existing.contents = desired.contents
+                    didMutate = true
+                }
+            } else {
+                page.addAnnotation(desired)
+                didMutate = true
             }
         }
+
+        // R3 runtime invariant: on-screen Folio highlight count must equal active highlight count on page
+        let finalFolioCount = page.annotations.filter { isFolioOnScreenHighlight($0) }.count
+        assert(
+            finalFolioCount == activeHighlights.count,
+            "Folio annotation count mismatch: page has \(finalFolioCount) on-screen annotations for \(activeHighlights.count) active highlights"
+        )
+        if finalFolioCount != activeHighlights.count {
+            NSLog("[Folio] WARNING: syncPageHighlights invariant mismatch: onScreen=%d active=%d", finalFolioCount, activeHighlights.count)
+        }
+        return didMutate
+    }
+
+    private static func rectsApproximatelyEqual(_ a: CGRect, _ b: CGRect, eps: CGFloat = 0.05) -> Bool {
+        abs(a.minX - b.minX) <= eps
+            && abs(a.minY - b.minY) <= eps
+            && abs(a.width - b.width) <= eps
+            && abs(a.height - b.height) <= eps
+    }
+
+    private static func quadPointsApproximatelyEqual(_ a: [NSValue]?, _ b: [NSValue]?, eps: CGFloat = 0.05) -> Bool {
+        let pa = (a ?? []).map(\.pointValue)
+        let pb = (b ?? []).map(\.pointValue)
+        guard pa.count == pb.count else { return false }
+        for (p1, p2) in zip(pa, pb) {
+            if abs(p1.x - p2.x) > eps || abs(p1.y - p2.y) > eps {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func colorsApproximatelyEqual(_ a: NSColor, _ b: NSColor, eps: CGFloat = 0.005) -> Bool {
+        guard let ca = a.usingColorSpace(.sRGB), let cb = b.usingColorSpace(.sRGB) else {
+            return a == b
+        }
+        return abs(ca.redComponent - cb.redComponent) <= eps
+            && abs(ca.greenComponent - cb.greenComponent) <= eps
+            && abs(ca.blueComponent - cb.blueComponent) <= eps
+            && abs(ca.alphaComponent - cb.alphaComponent) <= eps
     }
 
     // MARK: - Highlight Verification & Safe Re-Anchoring (Part A.8)
@@ -307,7 +387,7 @@ public enum HighlightAnnotationFactory {
     }
 
     /// Searches `page` for selections matching `text` (handles both direct PDFKit search and whitespace-normalized fallback).
-    private static func findSelections(matching text: String, on page: PDFPage, in document: PDFDocument) -> [PDFSelection] {
+    public static func findSelections(matching text: String, on page: PDFPage, in document: PDFDocument) -> [PDFSelection] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 

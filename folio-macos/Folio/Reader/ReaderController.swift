@@ -36,6 +36,8 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
     public let database: AppDatabase
     public var onSettingsChanged: ((AppSettings) -> Void)?
     public var onProgressSaved: (() -> Void)?
+    public var onToast: ((String) -> Void)?
+    public var onError: ((String) -> Void)?
 
     // Active book state
     @Published public private(set) var currentBook: Book?
@@ -808,9 +810,14 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         syncRenderSnapshot()
     }
 
-    /// Synchronizes view-only native `PDFAnnotation(.highlight)` instances onto `doc`.
+    /// Synchronizes view-only native `PDFAnnotation(.highlight)` instances onto `doc` idempotently
+    /// and notifies `PDFView.annotationsChanged(on:)` + invalidates page rects for every mutated page (R3).
     /// When `pageIndex` is provided, only that single page is updated (O(1)).
-    public func syncHighlightAnnotations(in doc: PDFDocument? = nil, forPageIndex pageIndex: Int? = nil) {
+    public func syncHighlightAnnotations(
+        in doc: PDFDocument? = nil,
+        forPageIndex pageIndex: Int? = nil,
+        forceInvalidate: Bool = false
+    ) {
         guard let targetDoc = doc ?? pdfDocument else { return }
         let pagesToUpdate: Set<Int>
         if let pageIndex {
@@ -821,7 +828,7 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         for idx in pagesToUpdate {
             guard idx >= 0, idx < targetDoc.pageCount, let page = targetDoc.page(at: idx) else { continue }
             let pageHighlights = highlightsByPage[idx] ?? []
-            HighlightAnnotationFactory.syncPageHighlights(
+            let mutated = HighlightAnnotationFactory.syncPageHighlights(
                 on: page,
                 highlights: pageHighlights,
                 notesByHighlightId: notesByHighlightId,
@@ -833,7 +840,20 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
             } else {
                 pagesWithOnScreenHighlights.insert(idx)
             }
+            if mutated || forceInvalidate {
+                pdfView?.invalidateAnnotations(on: page)
+            }
         }
+    }
+
+    private func guardWritableDatabase(actionDescription: String) -> Bool {
+        if database.isReadOnly {
+            let msg = "Cannot \(actionDescription): library database is open in read-only recovery mode."
+            NSLog("[Folio] %@", msg)
+            onError?(msg)
+            return false
+        }
+        return true
     }
 
     // MARK: - Highlights & Notes (Section 2.7 P1)
@@ -873,6 +893,7 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
         color: HighlightColor
     ) -> Highlight? {
         guard let book = currentBook, !quads.isEmpty else { return nil }
+        guard guardWritableDatabase(actionDescription: "save highlight") else { return nil }
         let now = FolioTime.nowMillis()
         let hl = Highlight(
             bookId: book.id,
@@ -883,7 +904,13 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
             createdAt: now,
             updatedAt: now
         )
-        try? database.saveHighlight(hl)
+        do {
+            try database.saveHighlight(hl)
+        } catch {
+            NSLog("[Folio] Failed to save highlight: %@", error.localizedDescription)
+            onError?("Failed to save highlight: \(error.localizedDescription)")
+            return nil
+        }
         reloadAnnotationsFromDB(bookId: book.id)
         syncHighlightAnnotations(forPageIndex: pageIndex)
         redrawPDFPages()
@@ -892,8 +919,15 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
 
     public func changeHighlightColor(id: String, color: HighlightColor) {
         guard let book = currentBook else { return }
+        guard guardWritableDatabase(actionDescription: "change highlight color") else { return }
         let affectedPage = highlights.first(where: { $0.id == id })?.pageIndex
-        try? database.updateHighlightColor(id: id, color: color)
+        do {
+            try database.updateHighlightColor(id: id, color: color)
+        } catch {
+            NSLog("[Folio] Failed to update highlight color: %@", error.localizedDescription)
+            onError?("Failed to update highlight color: \(error.localizedDescription)")
+            return
+        }
         reloadAnnotationsFromDB(bookId: book.id)
         if selectedHighlight?.id == id {
             selectedHighlight = highlights.first { $0.id == id }
@@ -904,8 +938,15 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
 
     public func deleteHighlight(id: String) {
         guard let book = currentBook else { return }
+        guard guardWritableDatabase(actionDescription: "delete highlight") else { return }
         let affectedPage = highlights.first(where: { $0.id == id })?.pageIndex
-        try? database.softDeleteHighlight(id: id)
+        do {
+            try database.softDeleteHighlight(id: id)
+        } catch {
+            NSLog("[Folio] Failed to delete highlight: %@", error.localizedDescription)
+            onError?("Failed to delete highlight: \(error.localizedDescription)")
+            return
+        }
         if selectedHighlight?.id == id { selectedHighlight = nil }
         if editingNoteHighlight?.id == id { editingNoteHighlight = nil }
         if hoveredNotePreview?.note.highlightId == id { hoveredNotePreview = nil }
@@ -926,25 +967,43 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
             deleteNote(for: highlightId)
             return
         }
+        guard guardWritableDatabase(actionDescription: "save note") else { return }
+        let affectedPage = highlights.first(where: { $0.id == highlightId })?.pageIndex
         let now = FolioTime.nowMillis()
-        if var existing = notesByHighlightId[highlightId] {
-            existing.body = String(body.folioNFC.prefix(Note.maxLength))
-            existing.updatedAt = now
-            existing.deletedAt = nil
-            try? database.saveNote(existing)
-        } else {
-            let note = Note(highlightId: highlightId, bookId: book.id, body: body, createdAt: now, updatedAt: now)
-            try? database.saveNote(note)
+        do {
+            if var existing = notesByHighlightId[highlightId] {
+                existing.body = String(body.folioNFC.prefix(Note.maxLength))
+                existing.updatedAt = now
+                existing.deletedAt = nil
+                try database.saveNote(existing)
+            } else {
+                let note = Note(highlightId: highlightId, bookId: book.id, body: body, createdAt: now, updatedAt: now)
+                try database.saveNote(note)
+            }
+        } catch {
+            NSLog("[Folio] Failed to save note: %@", error.localizedDescription)
+            onError?("Failed to save note: \(error.localizedDescription)")
+            return
         }
         reloadAnnotationsFromDB(bookId: book.id)
+        syncHighlightAnnotations(forPageIndex: affectedPage, forceInvalidate: true)
         redrawPDFPages()
     }
 
     public func deleteNote(for highlightId: String) {
         guard let book = currentBook, let existing = notesByHighlightId[highlightId] else { return }
-        try? database.softDeleteNote(id: existing.id)
+        guard guardWritableDatabase(actionDescription: "delete note") else { return }
+        let affectedPage = highlights.first(where: { $0.id == highlightId })?.pageIndex
+        do {
+            try database.softDeleteNote(id: existing.id)
+        } catch {
+            NSLog("[Folio] Failed to delete note: %@", error.localizedDescription)
+            onError?("Failed to delete note: \(error.localizedDescription)")
+            return
+        }
         if hoveredNotePreview?.note.id == existing.id { hoveredNotePreview = nil }
         reloadAnnotationsFromDB(bookId: book.id)
+        syncHighlightAnnotations(forPageIndex: affectedPage, forceInvalidate: true)
         redrawPDFPages()
     }
 

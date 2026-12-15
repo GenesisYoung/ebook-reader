@@ -77,6 +77,12 @@ public final class AppState: ObservableObject {
         self.readerController.onProgressSaved = { [weak self] in
             self?.reloadLibrary()
         }
+        self.readerController.onToast = { [weak self] msg in
+            self?.showToast(msg)
+        }
+        self.readerController.onError = { [weak self] msg in
+            self?.errorAlertMessage = msg
+        }
 
         self.systemIsDark = Self.detectSystemDark()
         self.appearanceObservation = NSApp?.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
