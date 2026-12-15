@@ -8,6 +8,10 @@
 	<string>Folio</string>
 	<key>CFBundleExecutable</key>
 	<string>Folio</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.genesisyoung.Folio</string>
 	<key>CFBundleInfoDictionaryVersion</key>

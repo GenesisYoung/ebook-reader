@@ -221,3 +221,22 @@ Summary: ok=3 repaired=0 mismatch=0 ambiguous_or_missing=0
 - `FolioCoreTests`: **40/40 tests in 8 suites passed**
 - `FolioTests`: **23/23 tests passed** (added A.7.1/A.7.3 selection round trip & corner mapping, A.7.2 >=95% pixel overlap across crop/rotations/scales/spreads, and A.8 verification & safe re-anchoring)
 - Total automated tests: **63/63 passing (100%)**
+
+---
+
+## App Icon Integration (Part B — 2026-12-15)
+
+### Changes & Build Wiring
+- Installed the delivered `Folio-AppIcon-simple.zip` icon set (matching Section B.2 design brief: Big Sur squircle, `#9B7CD8 → #7B5BB6 → #3A2670` gradient, white open book with 3 faint lines per page) into `Folio/Resources/Assets.xcassets/AppIcon.appiconset/` (10 PNGs + `Contents.json`).
+- Generated `Folio/Resources/AppIcon.icns` (498 KB, all 10 sizes `16×16` through `1024×1024`) via `iconutil` and stored the 1024 px master PNG in `design/icon/AppIcon-1024.png`.
+- Added `CFBundleIconFile = AppIcon` and `CFBundleIconName = AppIcon` to `Folio/Info.plist` and `project.yml`, plus `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon` in `project.yml` target settings.
+- Updated `scripts/build-app.sh` to compile `Assets.xcassets` into `Assets.car` (415 KB, when `actool` is present) and copy the full `AppIcon.icns` into `Contents/Resources/` before ad-hoc code signing.
+
+### B.6 Verification
+- `./scripts/build-app.sh debug` and `./scripts/build-app.sh release` both succeed and ship `Contents/Resources/AppIcon.icns` (498 KB) + `Contents/Resources/Assets.car` (415 KB) with `CFBundleIconFile` and `CFBundleIconName` set to `AppIcon`.
+- `codesign --verify --deep --strict` passed on both `build/Debug/Folio.app` and `build/Release/Folio.app` (`valid on disk`, `satisfies its Designated Requirement`).
+- Registered both bundles with LaunchServices (`lsregister -f`) and confirmed `NSWorkspace.shared.icon(forFile:)` resolves the app icon across all 32 system sizes (`16×16` through `2048×2048`) with transparent outer margin (`alpha = 0.00`).
+- Note: `xcodegen` is not installed in this environment and the Xcode EULA has not been accepted on this host, so `project.yml` is wired and ready for `xcodegen && xcodebuild -scheme Folio build` once installed/accepted.
+
+#### Bundled App Icon Verification (16, 32, 64, 128, 512 px — Light & Dark Backgrounds)
+![App Icon Preview](screenshots/app-icon-preview.png)
