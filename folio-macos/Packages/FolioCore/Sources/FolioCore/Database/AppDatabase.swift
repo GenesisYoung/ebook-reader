@@ -620,6 +620,97 @@ public final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    /// Atomically merges overlapping highlights into a single surviving highlight row (Section 4.2 & 4.4):
+    /// - Updates `survivorId` with the union `quads`, `selected_text`, `color`, and `updated_at = now`.
+    /// - Preserves the survivor's note; appends any non-empty notes from `absorbIds` separated by a blank
+    ///   line (capped at `Note.maxLength`) BEFORE soft-deleting absorbed rows and their notes.
+    /// - Soft-deletes all `absorbIds` (tombstones preserved for sync; never hard-deleted).
+    public func mergeHighlights(
+        survivorId: String,
+        mergedQuads: [Quad],
+        mergedSelectedText: String,
+        color: HighlightColor,
+        absorbIds: [String],
+        now: Int64 = FolioTime.nowMillis()
+    ) throws {
+        guard !isReadOnly, !mergedQuads.isEmpty else { return }
+        let rounded = mergedQuads.map { $0.roundedTo3Decimals() }
+        let encodedQuads = String(decoding: try JSONEncoder().encode(rounded), as: UTF8.self)
+        let normalizedText = mergedSelectedText.folioNFC
+        let uniqueAbsorbIds = absorbIds.filter { $0 != survivorId }
+
+        try dbWriter.write { db in
+            guard let survivorRow = try HighlightRecord.fetchOne(db, key: survivorId) else { return }
+
+            // 1. Update survivor geometry, text, color, timestamp
+            try db.execute(
+                sql: "UPDATE highlights SET quads = ?, selected_text = ?, color = ?, updated_at = ? WHERE id = ?",
+                arguments: [encodedQuads, normalizedText, color.rawValue, now, survivorId]
+            )
+
+            // 2. Collect non-empty active notes from survivor and absorbed highlights (oldest first)
+            var survivorNote = try NoteRecord
+                .filter(Column("highlight_id") == survivorId)
+                .fetchOne(db)
+
+            var absorbedBodies: [String] = []
+            if !uniqueAbsorbIds.isEmpty {
+                let absorbedNotes = try NoteRecord
+                    .filter(uniqueAbsorbIds.contains(Column("highlight_id")) && Column("deleted_at") == nil)
+                    .order(Column("created_at").asc, Column("id").asc)
+                    .fetchAll(db)
+                for n in absorbedNotes {
+                    let trimmed = n.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        absorbedBodies.append(n.body)
+                    }
+                }
+            }
+
+            if !absorbedBodies.isEmpty {
+                var parts: [String] = []
+                if let existing = survivorNote, existing.deleted_at == nil {
+                    let trimmed = existing.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        parts.append(existing.body)
+                    }
+                }
+                for body in absorbedBodies where !parts.contains(body) {
+                    parts.append(body)
+                }
+                let combined = String(parts.joined(separator: "\n\n").folioNFC.prefix(Note.maxLength))
+                if var existing = survivorNote {
+                    existing.body = combined
+                    existing.updated_at = now
+                    existing.deleted_at = nil
+                    try existing.update(db)
+                    survivorNote = existing
+                } else {
+                    let newNote = Note(
+                        highlightId: survivorId,
+                        bookId: survivorRow.book_id,
+                        body: combined,
+                        createdAt: now,
+                        updatedAt: now
+                    )
+                    try NoteRecord(from: newNote).insert(db)
+                }
+            }
+
+            // 3. Soft-delete absorbed highlights and cascade soft-delete to their notes
+            for absorbedId in uniqueAbsorbIds {
+                try db.execute(
+                    sql: "UPDATE highlights SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+                    arguments: [now, now, absorbedId]
+                )
+                try db.execute(
+                    sql: "UPDATE notes SET deleted_at = ?, updated_at = ? WHERE highlight_id = ? AND deleted_at IS NULL",
+                    arguments: [now, now, absorbedId]
+                )
+            }
+        }
+    }
+
     public func updateHighlightColor(id: String, color: HighlightColor) throws {
         guard !isReadOnly else { return }
         let now = FolioTime.nowMillis()
