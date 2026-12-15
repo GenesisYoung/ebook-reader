@@ -335,6 +335,17 @@ public final class ReaderController: ObservableObject, FolioPageAnnotationProvid
             if entries.contains(where: { $0.status == .repaired }) {
                 reloadAnnotationsFromDB(bookId: book.id)
             }
+
+            // Section 4.4: Idempotent load-time cleanup of any pre-existing overlapping duplicate highlights
+            let dedupeSummary = HighlightAnnotationFactory.deduplicateBookHighlights(
+                forBook: book,
+                in: doc,
+                highlights: highlights,
+                database: database
+            )
+            if dedupeSummary.clustersMerged > 0 {
+                reloadAnnotationsFromDB(bookId: book.id)
+            }
         }
 
         // Install view-only native PDFAnnotation(.highlight) instances for all saved highlights

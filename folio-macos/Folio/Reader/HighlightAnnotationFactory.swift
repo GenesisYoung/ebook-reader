@@ -227,6 +227,86 @@ public enum HighlightAnnotationFactory {
             && abs(ca.alphaComponent - cb.alphaComponent) <= eps
     }
 
+    public struct DeduplicationSummary: Equatable, Sendable {
+        public let clustersMerged: Int
+        public let rowsTombstoned: Int
+        public let backupURL: URL?
+    }
+
+    /// Section 4.4: Idempotent load-time cleanup of overlapping active highlights for a single book.
+    /// Transitively clusters overlapping highlights per page, backs up SQLite once (`pre-duplicate-cleanup`)
+    /// only if at least one multi-member cluster exists, then merges each cluster keeping the oldest survivor
+    /// and the most recently updated member's color. Singletons and non-overlapping highlights are untouched.
+    @discardableResult
+    public static func deduplicateBookHighlights(
+        forBook book: Book,
+        in document: PDFDocument,
+        highlights: [Highlight],
+        database: AppDatabase
+    ) -> DeduplicationSummary {
+        guard !database.isReadOnly else {
+            return DeduplicationSummary(clustersMerged: 0, rowsTombstoned: 0, backupURL: nil)
+        }
+        let activeByPage = Dictionary(
+            grouping: highlights.filter { $0.deletedAt == nil && !$0.quads.isEmpty },
+            by: \.pageIndex
+        )
+        var multiClusters: [(pageIndex: Int, cluster: [Highlight])] = []
+        for (pageIndex, pageHls) in activeByPage.sorted(by: { $0.key < $1.key }) {
+            let clusters = HighlightOverlap.clusterOverlapping(pageHls)
+            for c in clusters where c.count > 1 {
+                multiClusters.append((pageIndex, c))
+            }
+        }
+        guard !multiClusters.isEmpty else {
+            return DeduplicationSummary(clustersMerged: 0, rowsTombstoned: 0, backupURL: nil)
+        }
+
+        let backupURL = database.backupBeforeRepair(tag: "pre-duplicate-cleanup")
+        var clustersMerged = 0
+        var rowsTombstoned = 0
+
+        for (pageIndex, cluster) in multiClusters {
+            let survivor = cluster[0]
+            let absorbIds = cluster.dropFirst().map(\.id)
+            // Keep the color of the most recently updated member (what the user saw on top)
+            let topMember = cluster.max { ($0.updatedAt, $0.id) < ($1.updatedAt, $1.id) } ?? survivor
+            let page = (pageIndex >= 0 && pageIndex < document.pageCount) ? document.page(at: pageIndex) : nil
+            let merged = buildMergedGeometry(
+                page: page,
+                in: document,
+                existingHighlights: cluster
+            )
+            do {
+                try database.mergeHighlights(
+                    survivorId: survivor.id,
+                    mergedQuads: merged.quads,
+                    mergedSelectedText: merged.selectedText,
+                    color: topMember.color,
+                    absorbIds: absorbIds
+                )
+                clustersMerged += 1
+                rowsTombstoned += absorbIds.count
+            } catch {
+                NSLog("[Folio] Failed to deduplicate highlight cluster on page %d: %@", pageIndex, error.localizedDescription)
+            }
+        }
+
+        if clustersMerged > 0 {
+            NSLog(
+                "[Folio] Deduplicated %d highlight cluster(s), tombstoned %d overlapping row(s) for book \"%@\"",
+                clustersMerged,
+                rowsTombstoned,
+                book.title
+            )
+        }
+        return DeduplicationSummary(
+            clustersMerged: clustersMerged,
+            rowsTombstoned: rowsTombstoned,
+            backupURL: backupURL
+        )
+    }
+
     // MARK: - Highlight Verification & Safe Re-Anchoring (Part A.8)
 
     public enum VerificationStatus: String, Sendable {
